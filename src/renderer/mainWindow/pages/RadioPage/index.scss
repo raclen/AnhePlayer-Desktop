@@ -1277,6 +1277,23 @@
     }
 }
 
+// macOS 原生标题栏适配：顶栏避开交通灯，自绘窗口控制交给系统。
+html[data-platform='darwin'] .p-radio-explorer__topbar {
+    height: var(--titlebar-height, 52px);
+    padding-left: var(--titlebar-inset, 80px);
+}
+
+html[data-platform='darwin'] .p-radio-explorer__win-controls {
+    display: none;
+}
+
+// 普通搜索和收藏浮层跟随标题栏；分类搜索仍固定在底部分类栏上方。
+html[data-platform='darwin']
+    .p-radio-explorer__search-panel:not(.p-radio-explorer__search-panel--category),
+html[data-platform='darwin'] .p-radio-explorer__favorites {
+    top: calc(var(--titlebar-height, 52px) + var(--space-2));
+}
+
 @media (prefers-reduced-motion: reduce) {
     .p-radio-explorer *,
     .p-radio-explorer *::before,

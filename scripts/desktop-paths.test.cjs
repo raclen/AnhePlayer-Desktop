@@ -30,6 +30,28 @@ function pathsFor(platform) {
     return loadModule('data/pathUtils.ts', { globalContext: { platform } });
 }
 
+test('宿主平台统一标识与 UA 回退不改变原有路径语义', () => {
+    for (const [platform, expected] of [
+        ['win32', 'win32'],
+        ['windows', 'win32'],
+        ['darwin', 'darwin'],
+        ['macos', 'darwin'],
+        ['linux', 'linux'],
+    ]) {
+        const paths = pathsFor(platform);
+        assert.equal(paths.hostPlatform(), expected);
+        assert.equal(paths.isMacHost(), expected === 'darwin');
+    }
+    for (const [userAgent, expected] of [
+        ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'win32'],
+        ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'darwin'],
+        ['Mozilla/5.0 (X11; Linux x86_64)', 'linux'],
+    ]) {
+        const paths = loadModule('data/pathUtils.ts', { navigator: { userAgent } });
+        assert.equal(paths.hostPlatform(), expected);
+    }
+});
+
 test('Windows 保留曲库键、盘符、UNC 和旧 file URL 语义', () => {
     const paths = pathsFor('win32');
     const file = 'C:\\Music\\A #1 %.flac';

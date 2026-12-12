@@ -316,8 +316,9 @@ function trackPlayer({
     tracks = 2,
     backupPlatform = 'tx',
     prefetchNextAddress = false,
+    globals = {},
 } = {}) {
-    const clock = virtualClock();
+    const clock = { ...virtualClock(), ...globals };
     const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
     const ErrorReason = { EmptyResource: 0 };
     const atoms = Object.fromEntries(
@@ -464,7 +465,10 @@ function trackPlayer({
         '@infra/appSync/renderer/main': {},
         '@infra/i18n/renderer': { t: (key) => key },
         '@renderer/common/kvStore': {
-            syncKV: { set: (key, value) => kv.set(key, value), remove: (key) => kv.delete(key) },
+            syncKV: {
+                set: (key, value) => kv.set(key, value),
+                remove: (key) => kv.delete(key),
+            },
         },
         '@renderer/common/repeatModeMap': {},
         '@renderer/mainWindow/components/ui/Toast': { showToast: (key) => log('toast', key) },
@@ -475,7 +479,10 @@ function trackPlayer({
         './diagnostics': { logPlayback: log, summarizePlaybackError: (issue) => issue },
         './store': {
             ...atoms,
-            store: { get: (key) => values.get(key), set: (key, value) => values.set(key, value) },
+            store: {
+                get: (key) => values.get(key),
+                set: (key, value) => values.set(key, value),
+            },
         },
     });
     const player = load(`${trackRoot}/index.ts`).default;
@@ -913,4 +920,123 @@ test('暂停恢复和单曲循环复用同一地址，各自等待进度确认',
     await flush();
     assert.equal(values.get('playerState'), PlayerState.Playing);
     assert.equal(trace.filter(([event]) => event === 'resolve').length, 1);
+});
+
+test('默认输出不访问设备枚举，指定设备时只挂载一次监听，切回默认时移除', () => {
+    const listeners = new Set();
+    const events = [];
+    let deviceAccesses = 0;
+    const mediaDevices = {
+        addEventListener(type, handler) {
+            assert.equal(type, 'devicechange');
+            listeners.add(handler);
+            events.push(['add', handler]);
+        },
+        removeEventListener(type, handler) {
+            assert.equal(type, 'devicechange');
+            listeners.delete(handler);
+            events.push(['remove', handler]);
+        },
+    };
+    const navigator = {
+        get mediaDevices() {
+            deviceAccesses++;
+            return mediaDevices;
+        },
+    };
+    const { player, config } = trackPlayer({ globals: { navigator } });
+    player.syncDeviceChangeListener();
+    config.set('playMusic.audioOutputDevice', { deviceId: 'default' });
+    player.syncDeviceChangeListener();
+    assert.equal(deviceAccesses, 0);
+
+    config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-a' });
+    player.syncDeviceChangeListener();
+    player.syncDeviceChangeListener();
+    config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-b' });
+    player.syncDeviceChangeListener();
+    assert.equal(deviceAccesses, 1);
+    assert.equal(listeners.size, 1);
+
+    config.set('playMusic.audioOutputDevice', { deviceId: 'default' });
+    player.syncDeviceChangeListener();
+    assert.equal(listeners.size, 0);
+    assert.deepEqual(
+        events.map(([type]) => type),
+        ['add', 'remove'],
+    );
+    assert.equal(events[0][1], events[1][1]);
+    assert.equal(player.deviceChangeHandler, null);
+});
+
+test('宿主没有设备枚举能力时不保留虚假的监听句柄', () => {
+    const { player, config } = trackPlayer({ globals: { navigator: {} } });
+    config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-a' });
+    player.syncDeviceChangeListener();
+    assert.equal(player.deviceChangeHandler, null);
+});
+
+for (const behavior of ['play', 'pause']) {
+    test(`指定设备断开后回落默认输出，按 ${behavior} 设置决定是否暂停`, async () => {
+        const { player, media, clock, config } = trackPlayer({
+            globals: { navigator: { mediaDevices: { enumerateDevices: async () => [] } } },
+        });
+        const outputs = [];
+        let pauses = 0;
+        media.setSinkId = async (deviceId) => outputs.push(deviceId);
+        player.pause = () => pauses++;
+        config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-a' });
+        config.set('playMusic.whenDeviceRemoved', behavior);
+        const pending = player.handleDeviceChange();
+        await clock.advance(100);
+        await pending;
+        assert.deepEqual(outputs, ['']);
+        assert.equal(pauses, behavior === 'pause' ? 1 : 0);
+    });
+}
+
+test('设备枚举期间切换输出，旧设备的迟到结果不能重置新输出或暂停', async () => {
+    let resolveDevices;
+    const enumeration = new Promise((resolve) => {
+        resolveDevices = resolve;
+    });
+    const { player, media, clock, config } = trackPlayer({
+        globals: { navigator: { mediaDevices: { enumerateDevices: () => enumeration } } },
+    });
+    const outputs = [];
+    let pauses = 0;
+    media.setSinkId = async (deviceId) => outputs.push(deviceId);
+    player.pause = () => pauses++;
+    config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-a' });
+    config.set('playMusic.whenDeviceRemoved', 'pause');
+    const pending = player.handleDeviceChange();
+    await clock.advance(100);
+    config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-b' });
+    resolveDevices([]);
+    await pending;
+    assert.deepEqual(outputs, []);
+    assert.equal(pauses, 0);
+});
+
+test('指定输出仍存在时不重置设备或暂停', async () => {
+    const { player, media, clock, config } = trackPlayer({
+        globals: {
+            navigator: {
+                mediaDevices: {
+                    enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'speaker-a' }],
+                },
+            },
+        },
+    });
+    const outputs = [];
+    let pauses = 0;
+    media.setSinkId = async (deviceId) => outputs.push(deviceId);
+    player.pause = () => pauses++;
+    config.set('playMusic.audioOutputDevice', { deviceId: 'speaker-a' });
+    config.set('playMusic.whenDeviceRemoved', 'pause');
+    const pending = player.handleDeviceChange();
+    await clock.advance(100);
+    await pending;
+    assert.deepEqual(outputs, []);
+    assert.equal(pauses, 0);
 });

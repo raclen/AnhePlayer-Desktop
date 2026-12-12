@@ -5,9 +5,12 @@ import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router';
 
 import bootstrapMainWindow from '../bootstrap/mainWindow';
+import { applyPlatformTag } from '@renderer/common/appearance';
 import router from './router';
 
 document.body.dataset.window = 'main';
+// 平台样式先于启动占位层生效，不等待配置 IPC，避免 macOS 首帧再切换窗口观感。
+applyPlatformTag();
 
 const container = document.getElementById('root');
 if (!container) {

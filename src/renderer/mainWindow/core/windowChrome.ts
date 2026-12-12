@@ -17,6 +17,8 @@ interface MainWindowChromePayload {
 function applyWindowChrome(payload?: MainWindowChromePayload | null): void {
     const isMaximized = Boolean(payload?.maximized || payload?.fullscreen);
     document.documentElement.classList.toggle('is-maximized', isMaximized);
+    // 原生全屏会收起交通灯，不能与仍保留标题栏的最大化状态混用。
+    document.documentElement.classList.toggle('is-fullscreen', Boolean(payload?.fullscreen));
 }
 
 /** 订阅主窗口最大化 / 全屏状态，驱动 `html.is-maximized` */

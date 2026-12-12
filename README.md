@@ -171,7 +171,7 @@ Linux / macOS 同样先执行各自的原生构建与冒烟命令，再以 `ANHE
 
 - [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：仅在 `raclen/AnhePlayer-Desktop` 推送 `v*` 标签才构建 Windows x64、Linux amd64 与 macOS arm64 安装包及签名更新资产，校验成功后公开 Release；旧库标签不再自动构建或发版。`workflow_dispatch` 只验证 Windows 原生构建与编译并上传 artifact，跳过安装包打包，不创建 tag 或 Release。
 - [`Linux & macOS Desktop Preview`](./.github/workflows/tauri-desktop-preview.yml)：可用 `workflow_dispatch` 验证 Linux / macOS 的 WMA 原生组件、预览安装包与启动冒烟，只上传 artifact，不发 Release；正式发版由上面的工作流调用，保留签名更新流程。
-- [`Desktop Check`](./.github/workflows/desktop-check.yml)：`master` 推送、面向 `master` 的 Pull Request 或手动执行时，验证 Windows WMA 组件及非 UI 回归、类型检查和 Rust 编译，不打包、不签名、不发版。
+- [`Desktop Check`](./.github/workflows/desktop-check.yml)：`main` 推送、面向 `main` 的 Pull Request 或手动执行时，验证 Windows WMA 组件及非 UI 回归、类型检查和 Rust 编译，不打包、不签名、不发版。
 
 三个平台的安装包都通过基础 Tauri 配置携带 `licenses/wma/LICENSE.LGPL-3.0`、`licenses/wma/LICENSE.GPL-3.0` 和 `licenses/wma/NOTICE.md`（相对于应用资源目录）。Windows 标签构建还执行以下命令，生成与二进制对应的源码归档，并作为同一 Release 的独立附件上传；它不进入 `latest.json`，不改变应用内更新流程：
 

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
-use lofty::id3::v2::{Frame, Id3v2Tag};
+use lofty::id3::v2::{Frame, FrameId, Id3v2Tag};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::items::Timestamp;
@@ -415,6 +415,8 @@ fn write_compatible_mp3_tag(path: &Path, tag: &Tag) -> Result<(), String> {
             _ => None,
         })
         .collect();
+    // Lofty 按整个图片帧去重，改编码后不算同一帧；先移除旧 APIC，避免重复封面。
+    id3.remove(&FrameId::Valid("APIC".into())).for_each(drop);
     for mut picture in pictures {
         picture.encoding = TextEncoding::UTF16;
         id3.insert(Frame::Picture(picture));

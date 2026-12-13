@@ -41,8 +41,6 @@ export interface IAudioControllerEvents {
     blocked: () => void;
     /** 音量变化 */
     volumeChange: (volume: number) => void;
-    /** 速度变化 */
-    speedChange: (speed: number) => void;
 }
 
 // ─── 接口定义 ───
@@ -63,7 +61,6 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     destroy(): void;
 
     setVolume(volume: number): void;
-    setSpeed(speed: number): void;
     setSinkId(deviceId: string): Promise<void>;
 
     readonly playerState: PlayerState;
@@ -362,11 +359,6 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.audio.volume = Math.max(0, Math.min(1, volume));
     }
 
-    setSpeed(speed: number): void {
-        this.audio.defaultPlaybackRate = speed;
-        this.audio.playbackRate = speed;
-    }
-
     setSinkId(deviceId: string): Promise<void> {
         if (typeof this.audio.setSinkId !== 'function') return Promise.resolve();
         return this.audio.setSinkId(deviceId);
@@ -548,10 +540,6 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
         this.audio.onvolumechange = () => {
             this.emit('volumeChange', this.audio.volume);
-        };
-
-        this.audio.onratechange = () => {
-            this.emit('speedChange', this.audio.playbackRate);
         };
     }
 

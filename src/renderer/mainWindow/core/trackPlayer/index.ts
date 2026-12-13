@@ -84,7 +84,6 @@ import {
     repeatModeAtom,
     progressAtom,
     volumeAtom,
-    speedAtom,
     trackQualityOverrideAtom,
     currentLyricAtom,
     playbackSourceAtom,
@@ -346,7 +345,6 @@ class TrackPlayer {
 
         // 2. 恢复持久化状态（localStorage 同步读取，首帧可用）
         const volume = syncKV.get('player.volume') ?? 1;
-        const speed = syncKV.get('player.speed') ?? 1;
         const repeatMode = syncKV.get('player.repeatMode') ?? RepeatMode.Queue;
         const savedMusic = syncKV.get('player.currentMusic');
         const savedProgress = syncKV.get('player.currentProgress') ?? 0;
@@ -356,7 +354,6 @@ class TrackPlayer {
             version: globalContext.appVersion,
             userAgent: navigator.userAgent,
             quality: preferredQuality,
-            speed,
             repeatMode,
         });
         window.addEventListener('online', () => logPlayback('network-online'));
@@ -368,11 +365,9 @@ class TrackPlayer {
         );
 
         store.set(volumeAtom, volume);
-        store.set(speedAtom, speed);
         store.set(repeatModeAtom, repeatMode);
 
         this.audioController.setVolume(volume);
-        this.audioController.setSpeed(speed);
 
         // 3. 恢复播放队列（异步 IPC）
         await this.playQueue.setup();
@@ -639,11 +634,6 @@ class TrackPlayer {
     setVolume(volume: number): void {
         this.audioController.setVolume(volume);
         // volumeChange 事件会自动更新 atom 和 localStorage
-    }
-
-    setSpeed(speed: number): void {
-        if (isRadioMedia(store.get(currentMusicAtom))) return;
-        this.audioController.setSpeed(speed);
     }
 
     async setQuality(quality: IMusic.IQualityKey): Promise<boolean> {
@@ -1017,12 +1007,6 @@ class TrackPlayer {
         this.audioController.on('volumeChange', (volume) => {
             store.set(volumeAtom, volume);
             syncKV.set('player.volume', volume);
-        });
-
-        this.audioController.on('speedChange', (speed) => {
-            if (isRadioMedia(store.get(currentMusicAtom))) return;
-            store.set(speedAtom, speed);
-            syncKV.set('player.speed', speed);
         });
     }
 
@@ -1472,7 +1456,6 @@ class TrackPlayer {
     private loadTrackSource(source: TrackSource, position: number): void {
         this.activeSource = source;
         this.audioController.setTrackSource(source.media, source.music);
-        this.audioController.setSpeed(isRadioMedia(source.music) ? 1 : store.get(speedAtom));
         if (position > 0 && !isRadioMedia(source.music)) this.audioController.seekTo(position);
     }
 

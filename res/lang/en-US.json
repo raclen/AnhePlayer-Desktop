@@ -123,8 +123,6 @@
         "mute": "Mute",
         "unmute": "Unmute",
         "volume": "Volume",
-        "speed_title": "Speed {{speed}}",
-        "speed": "Playback Speed",
         "repeat_queue": "Sequential",
         "repeat_shuffle": "Shuffle",
         "repeat_loop": "Loop One",

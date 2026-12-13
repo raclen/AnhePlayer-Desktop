@@ -123,8 +123,6 @@
         "mute": "靜音",
         "unmute": "取消靜音",
         "volume": "音量",
-        "speed_title": "倍速 {{speed}}",
-        "speed": "播放倍速",
         "repeat_queue": "順序播放",
         "repeat_shuffle": "隨機播放",
         "repeat_loop": "單曲循環",

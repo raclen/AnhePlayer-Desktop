@@ -10,7 +10,6 @@ import {
     repeatModeAtom,
     progressAtom,
     volumeAtom,
-    speedAtom,
     trackQualityOverrideAtom,
     currentLyricAtom,
     associatedLyricAtom,
@@ -25,7 +24,6 @@ export const useMusicQueue = () => useAtomValue(musicQueueAtom);
 export const useCurrentQueueIndex = () => useAtomValue(currentQueueIndexAtom);
 export const useLyric = () => useAtomValue(currentLyricAtom);
 export const useVolume = () => useAtomValue(volumeAtom);
-export const useSpeed = () => useAtomValue(speedAtom);
 export const useTrackQualityOverride = () => useAtomValue(trackQualityOverrideAtom);
 export const useAssociatedLyric = () => useAtomValue(associatedLyricAtom);
 export const usePlaybackSource = () => useAtomValue(playbackSourceAtom);

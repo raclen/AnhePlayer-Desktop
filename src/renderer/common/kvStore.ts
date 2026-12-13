@@ -19,7 +19,6 @@ export type PlayerViewStyle = 'classic' | 'vinyl' | 'lyric-stage';
 /** 同步 KV Schema（localStorage） */
 export interface ISyncKVSchema {
     'player.volume': number;
-    'player.speed': number;
     'player.repeatMode': RepeatMode;
     'player.currentMusic': IMusic.IMusicItem | null;
     'player.currentProgress': number;

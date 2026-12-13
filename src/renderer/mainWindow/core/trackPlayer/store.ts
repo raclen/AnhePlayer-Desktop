@@ -25,7 +25,6 @@ export const progressAtom: PrimitiveAtom<{ currentTime: number; duration: number
     duration: Infinity,
 });
 export const volumeAtom: PrimitiveAtom<number> = atom<number>(1);
-export const speedAtom: PrimitiveAtom<number> = atom<number>(1);
 export const trackQualityOverrideAtom = atom(null as IMusic.IQualityKey | null);
 export const currentLyricAtom: PrimitiveAtom<ICurrentLyric | null> = atom(
     null as ICurrentLyric | null,

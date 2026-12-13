@@ -295,8 +295,6 @@
         "mute": "静音",
         "unmute": "取消静音",
         "volume": "音量",
-        "speed_title": "倍速 {{speed}}",
-        "speed": "播放倍速",
         "repeat_queue": "顺序播放",
         "repeat_shuffle": "随机播放",
         "repeat_loop": "单曲循环",

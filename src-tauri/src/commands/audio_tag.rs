@@ -498,6 +498,8 @@ mod tests {
                     Err(e) => panic!("{e}"),
                 }
             };
+            // Windows 的 accepted socket 会继承非阻塞状态；读写超时仅对阻塞流生效。
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();

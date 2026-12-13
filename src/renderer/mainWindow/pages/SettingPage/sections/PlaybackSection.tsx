@@ -16,7 +16,7 @@ import type { IAudioOutputDevice } from '@appTypes/infra/appConfig';
  * 播放设置
  *
  * 配置项：defaultQuality、whenQualityMissing、clickMusicList、
- *         playError、audioOutputDevice、whenDeviceRemoved、caseSensitiveInSearch
+ *         audioOutputDevice、whenDeviceRemoved、caseSensitiveInSearch
  */
 export function PlaybackSection() {
     const { t } = useTranslation();
@@ -28,7 +28,6 @@ export function PlaybackSection() {
         'playMusic.whenQualityMissing',
     );
     const [clickMusicList, setClickMusicList] = useConfigValue('playMusic.clickMusicList');
-    const [playError, setPlayError] = useConfigValue('playMusic.playError');
     const [whenDeviceRemoved, setWhenDeviceRemoved] = useConfigValue('playMusic.whenDeviceRemoved');
     const [caseSensitive, setCaseSensitive] = useConfigValue('playMusic.caseSensitiveInSearch');
     const [autoMatchCover, setAutoMatchCover] = useConfigValue('playMusic.autoMatchCover');
@@ -231,24 +230,6 @@ export function PlaybackSection() {
                             options={[
                                 { value: 'normal', label: t('settings.playback.add_to_queue') },
                                 { value: 'replace', label: t('settings.playback.replace_queue') },
-                            ]}
-                        />
-                    }
-                />
-                <SettingRow
-                    label={t('settings.playback.play_error_label')}
-                    description={t('settings.playback.play_error_desc')}
-                    control={
-                        <Select
-                            value={playError ?? 'retry_with_source'}
-                            onChange={setPlayError}
-                            options={[
-                                {
-                                    value: 'retry_with_source',
-                                    label: t('settings.playback.retry_with_source'),
-                                },
-                                { value: 'skip', label: t('settings.playback.skip_to_next') },
-                                { value: 'pause', label: t('settings.playback.pause') },
                             ]}
                         />
                     }

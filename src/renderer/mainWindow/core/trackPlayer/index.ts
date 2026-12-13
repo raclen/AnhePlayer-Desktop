@@ -6,7 +6,6 @@
  */
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import type { IAppState } from '@appTypes/infra/appSync';
-import type { IAppConfig } from '@appTypes/infra/appConfig';
 import {
     PlayerState,
     RepeatMode,
@@ -359,7 +358,6 @@ class TrackPlayer {
             quality: preferredQuality,
             speed,
             repeatMode,
-            playErrorPolicy: appConfig.getConfigByKey('playMusic.playError') ?? 'retry_with_source',
         });
         window.addEventListener('online', () => logPlayback('network-online'));
         window.addEventListener('offline', () => logPlayback('network-offline', {}, LogLevel.Warn));
@@ -1273,7 +1271,6 @@ class TrackPlayer {
             failure?: { error: PlaybackStartError; source: TrackSource };
         },
     ): Promise<void> {
-        const behavior = appConfig.getConfigByKey('playMusic.playError') ?? 'retry_with_source';
         const requestedQuality =
             options.reuse?.requestedQuality ??
             options.failure?.source.requestedQuality ??
@@ -1304,7 +1301,7 @@ class TrackPlayer {
         if (wma.state === 'failed') {
             this.playbackTask = null;
             task.controller.abort();
-            this.finishPlaybackFailure(task, track, behavior, {
+            this.finishPlaybackFailure(task, track, {
                 status: 'failed',
                 error: wma.error,
             });
@@ -1314,7 +1311,8 @@ class TrackPlayer {
             !!preparedWma ||
             options.reuse?.provider === 'local-wma' ||
             options.failure?.source.provider === 'local-wma';
-        const shouldRecover = !isLive && !isWma && behavior === 'retry_with_source';
+        // 普通歌曲固定换源恢复，不再读取旧版播放失败偏好；电台和本地 WMA 保留独立处理。
+        const shouldRecover = !isLive && !isWma;
         let preparedSourceHandedOff = false;
         if (preparedWma) {
             // 转码耗时不计入起播预算，转码完成后重新给媒体起播留足时间。
@@ -1422,7 +1420,6 @@ class TrackPlayer {
         this.finishPlaybackFailure(
             task,
             track,
-            behavior,
             isWma ? { status: 'failed', error: new WmaPlaybackError(WmaCode.Io) } : result,
         );
     }
@@ -1479,7 +1476,6 @@ class TrackPlayer {
     private finishPlaybackFailure(
         task: PlaybackTask,
         track: IMusicItemSlim,
-        behavior: IAppConfig['playMusic.playError'],
         result: PlaybackRecoveryResult<TrackSource>,
     ): void {
         const stage = this.activeSource ? 'media' : 'resolve';
@@ -1516,12 +1512,11 @@ class TrackPlayer {
             (result.status === 'failed' &&
                 ((result.error instanceof PlaybackStartError && result.error.kind === 'timeout') ||
                     describeLxFailure(result.error).code === 'timeout'));
-        const skip = behavior !== 'pause' && this.playQueue.queue.length > 1 && !limitReached;
+        const skip = this.playQueue.queue.length > 1 && !limitReached;
         logPlayback(
             skip ? 'error-skip-next' : 'error-stop',
             {
                 actionId: task.id,
-                behavior,
                 limitReached,
                 consecutiveErrors: this.consecutiveErrors,
                 stage,

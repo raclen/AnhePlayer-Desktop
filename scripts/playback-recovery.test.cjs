@@ -312,7 +312,7 @@ test('拉流网络错误只刷新一次；解码失败与自动播放限制不�
 
 function trackPlayer({
     provider,
-    policy = 'retry_with_source',
+    legacyPlayError,
     tracks = 2,
     backupPlatform = 'tx',
     prefetchNextAddress = false,
@@ -338,10 +338,11 @@ function trackPlayer({
         ['progress', { currentTime: 0, duration: Infinity }],
     ]);
     const config = new Map([
-        ['playMusic.playError', policy],
         ['playMusic.defaultQuality', 'high'],
         ['playMusic.prefetchNextAddress', prefetchNextAddress],
     ]);
+    // 模拟旧版持久化偏好，确认移除设置后不会再影响恢复行为。
+    if (legacyPlayError !== undefined) config.set('playMusic.playError', legacyPlayError);
     const kv = new Map();
     const playlist = Array.from({ length: tracks }, (_, id) => ({
         platform: 'tx',
@@ -554,30 +555,38 @@ test('备源地址和无进度的 playing 不算成功；进度确认后更新�
     assert.equal(player.consecutiveErrors, 0);
 });
 
-test('跨平台备用源按目标歌曲 ID 取流，来源显示改变但队列和历史仍记原曲', async () => {
-    const { player, media, clock, values, trace, history } = trackPlayer({
-        backupPlatform: 'kg',
-        provider: async ({ hash }) =>
-            hash === 'backup'
-                ? { url: 'https://fixture.invalid/target', quality: 'standard' }
-                : null,
-    });
-    const playing = player.playIndex(0);
-    await clock.advance(100);
-    assert.deepEqual(
-        trace.filter(([kind]) => kind === 'resolve' || kind === 'search'),
-        [
-            ['resolve', 'primary', '1'],
-            ['search', 'backup'],
-            ['resolve', 'backup', 'target'],
-        ],
-    );
-    media.go();
-    await playing;
-    assert.equal(values.get('currentMusic').id, '1');
-    assert.equal(values.get('playbackSource').platform, 'kg');
-    assert.equal(values.get('playbackSource').fallback, true);
-    assert.deepEqual(history, ['1']);
+test('固定跨平台换源，不受旧版失败偏好影响；按目标歌曲 ID 取流并保留队列和历史原曲', async () => {
+    for (const legacyPlayError of [undefined, 'pause', 'skip', 'retry_with_source']) {
+        const { player, media, clock, values, trace, history, PlayerState } = trackPlayer({
+            legacyPlayError,
+            backupPlatform: 'kg',
+            provider: async ({ hash }) =>
+                hash === 'backup'
+                    ? { url: 'https://fixture.invalid/target', quality: 'standard' }
+                    : null,
+        });
+        const playing = player.playIndex(0);
+        await clock.advance(100);
+        assert.deepEqual(
+            trace.filter(([kind]) => kind === 'resolve' || kind === 'search'),
+            [
+                ['resolve', 'primary', '1'],
+                ['search', 'backup'],
+                ['resolve', 'backup', 'target'],
+            ],
+        );
+        media.go();
+        await playing;
+        assert.equal(values.get('playerState'), PlayerState.Playing);
+        assert.equal(values.get('currentMusic').id, '1');
+        assert.equal(values.get('playbackSource').platform, 'kg');
+        assert.equal(values.get('playbackSource').fallback, true);
+        assert.deepEqual(history, ['1']);
+        assert.equal(
+            trace.some(([event]) => event === 'error-skip-next'),
+            false,
+        );
+    }
 });
 
 test('手动换源：同平台插件直接取流，按断点接播且不弹自动换源提示', async () => {
@@ -745,25 +754,41 @@ test('暂停丢弃旧备源；新歌播放后旧取流结果也不能覆盖', as
     );
 });
 
-test('所有来源都不能播时遵守暂停/跳过，并在连续三首失败时停止循环', async () => {
-    for (const policy of ['pause', 'skip', 'retry_with_source']) {
+test('所有来源都不能播时换源后跳过，连续三首失败停止；旧版偏好不再影响行为', async () => {
+    for (const legacyPlayError of [undefined, 'pause', 'skip', 'retry_with_source']) {
         const { player, clock, values, trace, PlayerState } = trackPlayer({
-            policy,
+            legacyPlayError,
             provider: async () => null,
         });
         await player.playIndex(0);
         await clock.advance(12_000);
         assert.equal(values.get('playerState'), PlayerState.Paused);
-        assert.equal(player.consecutiveErrors, policy === 'pause' ? 1 : 3);
-        assert.equal(
-            trace.filter(([event]) => event === 'error-skip-next').length,
-            policy === 'pause' ? 0 : 2,
-        );
+        assert.equal(player.consecutiveErrors, 3);
+        assert.equal(trace.filter(([event]) => event === 'error-skip-next').length, 2);
         assert.equal(
             trace.some(([event, hash]) => event === 'resolve' && hash === 'backup'),
-            policy === 'retry_with_source',
+            true,
         );
     }
+});
+
+test('队列只有一首且所有来源失败时停止，不重复跳到自己', async () => {
+    const { player, clock, values, trace, PlayerState } = trackPlayer({
+        tracks: 1,
+        provider: async () => null,
+    });
+    await player.playIndex(0);
+    await clock.advance(12_000);
+    assert.equal(values.get('playerState'), PlayerState.Paused);
+    assert.equal(player.consecutiveErrors, 1);
+    assert.equal(
+        trace.some(([event, hash]) => event === 'resolve' && hash === 'backup'),
+        true,
+    );
+    assert.equal(
+        trace.some(([event]) => event === 'error-skip-next'),
+        false,
+    );
 });
 
 test('播放中故障会从原进度续播，切音质取流中的旧线路故障也不丢失', async () => {

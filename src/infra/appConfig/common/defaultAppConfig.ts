@@ -13,7 +13,6 @@ const defaultAppConfig: IAppConfig = {
     'playMusic.prefetchNextAddress': false,
     'playMusic.clickMusicList': 'replace',
     'playMusic.caseSensitiveInSearch': false,
-    'playMusic.playError': 'retry_with_source',
     'playMusic.whenDeviceRemoved': 'play',
     'playMusic.autoMatchCover': true,
     'radio.mode': DEFAULT_RADIO_MODE,

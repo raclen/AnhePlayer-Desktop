@@ -14,11 +14,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::id3::v2::{Frame, Id3v2Tag};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::items::Timestamp;
-use lofty::tag::{Accessor, ItemKey, Tag};
+use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use lofty::TextEncoding;
 
 use super::network;
 
@@ -295,6 +297,7 @@ fn write_tag_copy(
         tagged.insert_tag(Tag::new(tag_type));
     }
 
+    let is_mp3 = tagged.file_type() == FileType::Mpeg;
     let tag = tagged
         .primary_tag_mut()
         .ok_or_else(|| "无法创建标签容器".to_string())?;
@@ -342,9 +345,13 @@ fn write_tag_copy(
         );
     }
 
-    tagged
-        .save_to_path(tmp_path, WriteOptions::default())
-        .map_err(|e| e.to_string())?;
+    if is_mp3 {
+        write_compatible_mp3_tag(tmp_path, tag)?;
+    } else {
+        tagged
+            .save_to_path(tmp_path, WriteOptions::default())
+            .map_err(|e| e.to_string())?;
+    }
 
     let meta = fs::metadata(tmp_path).map_err(|e| e.to_string())?;
     if meta.len() == 0 {
@@ -360,6 +367,60 @@ fn write_tag_copy(
     verify_requested_tags(tag, lyrics, text_tags)?;
     // MP4 covr 回读的 PictureType 为 Other，按实际图片字节确认，不要求 CoverFront。
     Ok(cover.is_some_and(|(data, _)| tag.pictures().iter().any(|p| p.data() == data)))
+}
+
+fn write_compatible_mp3_tag(path: &Path, tag: &Tag) -> Result<(), String> {
+    let mut id3 = Id3v2Tag::from(tag.clone());
+    // Lofty 的 v2.3 写入会丢弃这些 v2.4 帧，合并参与者信息，并截断复杂日期。
+    // 只有可无损表示时才用 v2.3，否则保留 v2.4，不能为缩略图牺牲已有标签。
+    let use_v23 = id3.iter().all(|frame| {
+        if matches!(
+            frame.id_str(),
+            "ASPI"
+                | "EQU2"
+                | "RVA2"
+                | "SEEK"
+                | "SIGN"
+                | "TDEN"
+                | "TDRL"
+                | "TDTG"
+                | "TMOO"
+                | "TPRO"
+                | "TSOA"
+                | "TSOP"
+                | "TSOT"
+                | "TSST"
+                | "TIPL"
+                | "TMCL"
+        ) {
+            return false;
+        }
+        match frame {
+            Frame::Timestamp(value) => {
+                value.timestamp
+                    == Timestamp {
+                        year: value.timestamp.year,
+                        ..Default::default()
+                    }
+            }
+            Frame::Text(value) => !value.value.contains('\0'),
+            _ => true,
+        }
+    });
+    // 两个版本都显式使用 UTF-16 APIC 描述，避免默认 UTF-8 的 Shell 兼容问题。
+    let pictures: Vec<_> = id3
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Picture(picture) => Some(picture.clone()),
+            _ => None,
+        })
+        .collect();
+    for mut picture in pictures {
+        picture.encoding = TextEncoding::UTF16;
+        id3.insert(Frame::Picture(picture));
+    }
+    id3.save_to_path(path, WriteOptions::default().use_id3v23(use_v23))
+        .map_err(|e| e.to_string())
 }
 
 fn verify_requested_tags(tag: &Tag, lyrics: Option<&str>, text: &TextTags) -> Result<(), String> {
@@ -687,6 +748,119 @@ mod tests {
         assert_eq!(tag.title().as_deref(), Some("测试标题"));
         assert_eq!(tag.get_string(ItemKey::UnsyncLyrics), Some(lyrics));
         assert_eq!(tag.pictures()[0].data(), PNG);
+        dir.assert_no_staging_files();
+    }
+
+    #[test]
+    fn mp3_uses_compatible_id3v23_and_preserves_existing_media() {
+        let dir = TestDir::new();
+        let path = dir.mp3();
+        let mut tagged = Probe::open(&path).unwrap().read().unwrap();
+        tagged.insert_tag(Tag::new(lofty::tag::TagType::Id3v2));
+        let tag = tagged.primary_tag_mut().unwrap();
+        tag.set_title("原有标题".into());
+        tag.set_artist("原有歌手".into());
+        tag.insert_text(ItemKey::UnsyncLyrics, "原有歌词".into());
+        tagged.save_to_path(&path, WriteOptions::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(&before[..4], b"ID3\x04");
+
+        assert!(write_tags(
+            path.to_str().unwrap(),
+            Some((PNG.to_vec(), MimeType::Png)),
+            None,
+            TextTags::default(),
+        )
+        .unwrap());
+        let after = fs::read(&path).unwrap();
+        assert_eq!(&after[..4], b"ID3\x03");
+        let apic = after.windows(4).position(|bytes| bytes == b"APIC").unwrap();
+        assert!(matches!(after[apic + 10], 0 | 1));
+        let audio_offset = |bytes: &[u8]| {
+            10 + bytes[6..10]
+                .iter()
+                .fold(0usize, |size, byte| (size << 7) | usize::from(*byte))
+        };
+        assert_eq!(
+            &before[audio_offset(&before)..],
+            &after[audio_offset(&after)..]
+        );
+        let tag = read_tag(&path);
+        assert_eq!(tag.title().as_deref(), Some("原有标题"));
+        assert_eq!(tag.artist().as_deref(), Some("原有歌手"));
+        assert_eq!(tag.get_string(ItemKey::UnsyncLyrics), Some("原有歌词"));
+        assert_eq!(tag.pictures()[0].data(), PNG);
+        dir.assert_no_staging_files();
+    }
+
+    #[test]
+    fn mp3_keeps_id3v24_only_metadata_and_compatible_pictures() {
+        let dir = TestDir::new();
+        let path = dir.mp3();
+        let mut tagged = Probe::open(&path).unwrap().read().unwrap();
+        tagged.insert_tag(Tag::new(lofty::tag::TagType::Id3v2));
+        let tag = tagged.primary_tag_mut().unwrap();
+        tag.set_title("原有标题".into());
+        tag.set_date(Timestamp {
+            year: 2024,
+            month: Some(12),
+            day: Some(13),
+            hour: Some(9),
+            minute: Some(30),
+            second: Some(42),
+        });
+        for (key, value) in [
+            (ItemKey::ReleaseDate, "2024-12-13"),
+            (ItemKey::OriginalReleaseDate, "2020-05-06"),
+            (ItemKey::Mood, "平静"),
+            (ItemKey::AlbumTitleSortOrder, "Album Sort"),
+            (ItemKey::TrackArtistSortOrder, "Artist Sort"),
+            (ItemKey::TrackTitleSortOrder, "Title Sort"),
+            (ItemKey::UnsyncLyrics, "原有歌词"),
+        ] {
+            tag.insert_text(key, value.into());
+        }
+        tag.push_picture(
+            Picture::unchecked(PNG.to_vec())
+                .pic_type(PictureType::CoverBack)
+                .mime_type(MimeType::Png)
+                .description("原有背面")
+                .build(),
+        );
+        tagged.save_to_path(&path, WriteOptions::default()).unwrap();
+        let original = read_tag(&path);
+        assert!(write_tags(
+            path.to_str().unwrap(),
+            Some((PNG.to_vec(), MimeType::Png)),
+            None,
+            TextTags::default()
+        )
+        .unwrap());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"ID3\x04");
+        let saved = read_tag(&path);
+        for item in original.items() {
+            assert!(
+                saved.items().any(|value| value == item),
+                "丢失原有标签: {item:?}"
+            );
+        }
+        assert_eq!(saved.pictures().len(), 2);
+        assert!(saved
+            .pictures()
+            .iter()
+            .any(|picture| picture.pic_type() == PictureType::CoverBack
+                && picture.description() == Some("原有背面")));
+        let id3 = Id3v2Tag::from(saved);
+        assert!(id3
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::Picture(picture) => Some(picture),
+                _ => None,
+            })
+            .all(|picture| picture.picture.data() == PNG));
+        let apic = bytes.windows(4).position(|frame| frame == b"APIC").unwrap();
+        assert_eq!(bytes[apic + 10], 1);
         dir.assert_no_staging_files();
     }
 

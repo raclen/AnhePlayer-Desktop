@@ -23,7 +23,7 @@ use commands::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Listener, Manager, WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, WindowEvent,
 };
 
 /// 从配置文件读取关闭行为。
@@ -45,6 +45,52 @@ fn restore_main_window(app: &AppHandle) {
         let _ = window.set_focus();
     }
 }
+
+/// 构建 macOS 中文应用菜单（PRD 5.11.1）。
+/// 必须继续使用 PredefinedMenuItem：它们绑定 AppKit 标准 selector，
+/// 换成普通 MenuItem 会让 Cmd+C/V/A/Z 失效。
+#[cfg(target_os = "macos")]
+fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::Submenu;
+
+    let about = PredefinedMenuItem::about(app, Some("关于 AnhePlayer"), None)?;
+    let hide = PredefinedMenuItem::hide(app, Some("隐藏 AnhePlayer"))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?;
+    let quit = PredefinedMenuItem::quit(app, Some("退出 AnhePlayer"))?;
+    let app_submenu = Submenu::with_items(app, "AnhePlayer", true, &[
+        &about, &hide, &hide_others, &quit,
+    ])?;
+
+    let undo = PredefinedMenuItem::undo(app, Some("撤销"))?;
+    let redo = PredefinedMenuItem::redo(app, Some("重做"))?;
+    let cut = PredefinedMenuItem::cut(app, Some("剪切"))?;
+    let copy = PredefinedMenuItem::copy(app, Some("复制"))?;
+    let paste = PredefinedMenuItem::paste(app, Some("粘贴"))?;
+    let select_all = PredefinedMenuItem::select_all(app, Some("全选"))?;
+    let edit_submenu = Submenu::with_items(app, "编辑", true, &[
+        &undo, &redo, &cut, &copy, &paste, &select_all,
+    ])?;
+
+    let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
+    let maximize = PredefinedMenuItem::maximize(app, Some("缩放"))?;
+    // 全屏项保留句柄供状态翻转文案（PRD 5.11.2）。
+    let fullscreen = PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?;
+    let close = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
+    let window_submenu = Submenu::with_items(app, "窗口", true, &[
+        &minimize, &maximize, &fullscreen, &close,
+    ])?;
+
+    let _ = FULLSCREEN_ITEM.set(fullscreen);
+    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+static FULLSCREEN_ITEM: std::sync::OnceLock<PredefinedMenuItem<tauri::Wry>> =
+    std::sync::OnceLock::new();
+#[cfg(target_os = "macos")]
+static LAST_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 只影响播放器进程，不修改 Windows 或代理软件配置。
 ///
@@ -237,6 +283,8 @@ pub fn run() {
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.set_shadow(true);
             }
+            #[cfg(target_os = "macos")]
+            build_macos_menu(app.handle())?;
 
             // ── 系统托盘 ──
             // Windows 的「最小化到托盘」会隐藏主窗口，必须提供恢复入口。
@@ -411,6 +459,18 @@ pub fn run() {
                                 serde_json::json!({ "maximized": maximized, "fullscreen": fullscreen }),
                             );
                         }
+                        #[cfg(target_os = "macos")]
+                        if LAST_FULLSCREEN.swap(fullscreen, std::sync::atomic::Ordering::Relaxed)
+                            != fullscreen
+                        {
+                            if let Some(item) = FULLSCREEN_ITEM.get() {
+                                let _ = item.set_text(if fullscreen {
+                                    "退出全屏幕"
+                                } else {
+                                    "进入全屏幕"
+                                });
+                            }
+                        }
                     }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if read_close_behavior() == "exit_app" {
@@ -418,10 +478,19 @@ pub fn run() {
                             return;
                         }
                         api.prevent_close();
-                        if cfg!(target_os = "windows") {
+                        #[cfg(target_os = "windows")]
+                        {
                             let _ = window.hide();
                             let _ = window.set_skip_taskbar(true);
-                        } else {
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            // macOS 红灯「关闭」= 隐藏窗口，保留进程；点 Dock 或托盘唤回（PRD 5.11.3）。
+                            let _ = window.hide();
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            // Wayland 隐藏后无可靠恢复入口，保持最小化。
                             let _ = window.minimize();
                         }
                     }
@@ -431,7 +500,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .run({
+        .build({
             let mut context = tauri::generate_context!();
             if lyric_window::uses_wayland() {
                 if let Some(lyric) = context
@@ -452,5 +521,13 @@ pub fn run() {
             }
             context
         })
-        .expect("error while running anhe-player tauri application");
+        .expect("error while building anhe-player tauri application")
+        .run(|app, event| {
+            // 点 Dock 图标（RunEvent::Reopen）恢复被「关闭=隐藏」的主窗口（PRD 5.11.3）。
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                restore_main_window(app);
+            }
+            let _ = app;
+        });
 }

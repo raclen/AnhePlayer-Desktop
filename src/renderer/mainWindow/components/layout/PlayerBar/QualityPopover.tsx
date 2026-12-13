@@ -5,8 +5,13 @@ import { cn } from '@common/cn';
 import { LOCAL_PLUGIN_HASH, LOCAL_PLUGIN_NAME, QUALITY_KEYS } from '@common/constant';
 import { isSameMedia } from '@common/mediaKey';
 import { isRadioMedia } from '@common/radioBrowser';
-import { PLATFORM_LABEL_MAP, usePluginMeta, usePlugins } from '@infra/pluginManager/renderer/hooks';
-import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
+import pluginManager from '@infra/pluginManager/renderer';
+import {
+    useActiveSourceHash,
+    usePluginMeta,
+    usePlugins,
+} from '@infra/pluginManager/renderer/hooks';
+import { canReuseMusicId } from '@infra/pluginManager/common/mediaUtil';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import {
@@ -17,12 +22,14 @@ import {
 import { currentMusicAtom, store } from '@renderer/mainWindow/core/trackPlayer/store';
 import type { AudioStreamSpec } from '@renderer/mainWindow/core/trackPlayer/streamSpec';
 import { showToast } from '../../ui/Toast';
+import { formatSourcePlatform, getPlaybackPlatformLabel } from './sourcePlatformLabel';
 
 const QUALITY_OPTIONS = [...QUALITY_KEYS].reverse();
 
 interface ISourceCandidate {
     hash: string;
-    label: string;
+    platformLabel: string;
+    scriptName?: string;
     /** 同一平台可直接复用原曲 ID；跨平台需要搜索同名歌曲 */
     sameCatalog: boolean;
 }
@@ -34,6 +41,7 @@ const QualityPopover = memo(function QualityPopover() {
     const override = useTrackQualityOverride();
     const plugins = usePlugins();
     const pluginMeta = usePluginMeta();
+    const activeSourceHash = useActiveSourceHash();
     const [defaultQuality, setDefaultQuality] = useConfigValue('playMusic.defaultQuality');
     const [scope, setScope] = useState<'track' | 'default'>('track');
     const [hovered, setHovered] = useState(false);
@@ -48,7 +56,8 @@ const QualityPopover = memo(function QualityPopover() {
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const panelId = useId();
     const open = hovered || pinned;
-    const isLocal = current?.platform === LOCAL_PLUGIN_NAME;
+    const currentPlatform = current?.platform;
+    const isLocal = currentPlatform === LOCAL_PLUGIN_NAME;
     const canSwitch = current != null && !isLocal && !isRadioMedia(current);
     const selected =
         scope === 'track' ? (override ?? source?.resolvedQuality) : (defaultQuality ?? 'standard');
@@ -56,7 +65,9 @@ const QualityPopover = memo(function QualityPopover() {
 
     // 手动换源候选：已启用、能取流的在线音源；同平台放在前面
     const sourceCandidates = useMemo<ISourceCandidate[]>(() => {
-        if (!current) return [];
+        if (!open || !canSwitch || currentPlatform == null) return [];
+        // 原目录查找取决于已激活音源、插件列表和启用状态。
+        const original = pluginManager.getPluginByPlatform(currentPlatform);
         return plugins
             .filter(
                 (plugin) =>
@@ -67,11 +78,12 @@ const QualityPopover = memo(function QualityPopover() {
             )
             .map((plugin) => ({
                 hash: plugin.hash,
-                label: plugin.sourceName || PLATFORM_LABEL_MAP[plugin.platform] || plugin.platform,
-                sameCatalog: matchesPluginPlatform(plugin, current.platform),
+                platformLabel: formatSourcePlatform(plugin.platform, plugin.lxSourceKey),
+                scriptName: plugin.sourceName?.trim(),
+                sameCatalog: canReuseMusicId(currentPlatform, plugin, original),
             }))
             .sort((left, right) => Number(right.sameCatalog) - Number(left.sameCatalog));
-    }, [current, plugins, pluginMeta]);
+    }, [open, canSwitch, currentPlatform, plugins, pluginMeta, activeSourceHash]);
     // 只有用户主动选定的来源才标记选中；自动换源落到别的插件不算手动选择
     const selectedSourceHash = source?.manual ? (source.pluginHash ?? null) : null;
 
@@ -130,6 +142,7 @@ const QualityPopover = memo(function QualityPopover() {
         }
     };
 
+    const sourcePlatform = getPlaybackPlatformLabel(plugins, source?.platform, source?.pluginHash);
     const sourceRoute = !source
         ? null
         : source.provider === 'downloaded'
@@ -139,15 +152,17 @@ const QualityPopover = memo(function QualityPopover() {
             : source.provider === 'netease-account'
               ? t('quality.route_account')
               : source.manual
-                ? t('quality.route_manual', { platform: source.platform })
+                ? t('quality.route_manual', { platform: sourcePlatform })
                 : source.fallback
                   ? t('quality.route_cross_platform', {
-                        original: source.originalPlatform,
-                        platform: source.platform,
+                        original:
+                            source.originalPlatform &&
+                            formatSourcePlatform(source.originalPlatform),
+                        platform: sourcePlatform,
                     })
                   : source.alternate
-                    ? t('quality.route_backup', { platform: source.platform })
-                    : source.platform;
+                    ? t('quality.route_backup', { platform: sourcePlatform })
+                    : sourcePlatform;
 
     const selectSource = async (pluginHash: string | null) => {
         if (!canSwitch || changing) return;
@@ -319,15 +334,27 @@ const QualityPopover = memo(function QualityPopover() {
                                     key={candidate.hash}
                                     type="button"
                                     className={cn(
-                                        'l-player-bar__quality-option',
+                                        'l-player-bar__quality-option l-player-bar__quality-option--source',
                                         selectedSourceHash === candidate.hash && 'is-active',
                                     )}
                                     disabled={changing}
                                     aria-pressed={selectedSourceHash === candidate.hash}
+                                    title={
+                                        candidate.scriptName
+                                            ? `${candidate.platformLabel} · ${candidate.scriptName}`
+                                            : candidate.platformLabel
+                                    }
                                     onClick={() => void selectSource(candidate.hash)}
                                 >
-                                    <span className="l-player-bar__quality-option-label">
-                                        {candidate.label}
+                                    <span className="l-player-bar__source-details">
+                                        <span className="l-player-bar__source-platform">
+                                            {candidate.platformLabel}
+                                        </span>
+                                        {candidate.scriptName && (
+                                            <span className="l-player-bar__source-script">
+                                                {candidate.scriptName}
+                                            </span>
+                                        )}
                                     </span>
                                     {!candidate.sameCatalog && (
                                         <span className="l-player-bar__source-cross">

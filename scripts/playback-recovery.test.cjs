@@ -43,7 +43,7 @@ function virtualClock() {
 }
 
 function loadModules(clock, stubs = {}) {
-    const context = vm.createContext({ ...clock, AbortController });
+    const context = vm.createContext({ ...clock, AbortController, Error });
     const loaded = new Map();
     function load(relative) {
         const file = path.resolve(sourceRoot, relative);
@@ -95,6 +95,294 @@ function recovery() {
             }),
     };
 }
+
+test('网络重试只接受明确断网，不把 HTTP、解码、脚本错误和超时当成断网', () => {
+    const load = loadModules(virtualClock());
+    const { shouldRetryPlaybackNetwork, PlaybackStartError } = load(
+        `${trackRoot}/playbackRecovery.ts`,
+    );
+    const { LxRuntimeError } = load('infra/pluginManager/common/lxRuntime.ts');
+    assert.equal(
+        shouldRetryPlaybackNetwork(
+            new PlaybackStartError('media', { kind: 'media-error', code: 2, network: true }),
+        ),
+        true,
+    );
+    assert.equal(shouldRetryPlaybackNetwork(new LxRuntimeError({ code: 'network' })), true);
+    assert.equal(
+        shouldRetryPlaybackNetwork(
+            new PlaybackStartError('media', {
+                kind: 'playback-stalled',
+                network: false,
+                waitingForData: true,
+            }),
+        ),
+        true,
+    );
+    assert.equal(
+        shouldRetryPlaybackNetwork(
+            new PlaybackStartError('media', { kind: 'startup-no-progress', waitingForData: true }),
+        ),
+        true,
+    );
+    for (const status of [401, 403, 404, 410, 429, 500, 503]) {
+        assert.equal(
+            shouldRetryPlaybackNetwork(
+                new PlaybackStartError('media', { kind: 'fetch-error', network: true, status }),
+            ),
+            false,
+        );
+        assert.equal(
+            shouldRetryPlaybackNetwork(new LxRuntimeError({ code: 'http-status', status })),
+            false,
+        );
+    }
+    for (const error of [
+        new PlaybackStartError('blocked'),
+        new PlaybackStartError('timeout'),
+        new PlaybackStartError('media', { kind: 'media-error', code: 3 }),
+        new PlaybackStartError('media', { kind: 'unsupported-resource' }),
+        new PlaybackStartError('media', { kind: 'startup-no-progress' }),
+        new PlaybackStartError('media', { kind: 'playback-stalled', waitingForData: false }),
+        new LxRuntimeError({ code: 'script-error' }),
+        new LxRuntimeError({ code: 'no-url' }),
+        new LxRuntimeError({ code: 'tls' }),
+        new LxRuntimeError({ code: 'timeout' }),
+    ]) {
+        assert.equal(shouldRetryPlaybackNetwork(error), false);
+    }
+});
+
+test('热点外网中断但 onLine 仍为 true，媒体持续缺数据进入有限同线恢复', async () => {
+    const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
+    let tick;
+    // 仅替换音频设备与时钟，不创建 DOM、WebView 或 UI 测试脚手架。
+    class AudioDevice {
+        src = 'https://fixture.invalid/audio';
+        currentTime = 37;
+        paused = false;
+        seeking = false;
+        readyState = 0;
+        buffered = { length: 0 };
+        seekable = { length: 0 };
+        addEventListener() {}
+        pause() {
+            this.paused = true;
+        }
+    }
+    const clock = {
+        ...virtualClock(),
+        Audio: AudioDevice,
+        HTMLMediaElement: { HAVE_FUTURE_DATA: 3 },
+        location: { href: 'https://fixture.invalid/app' },
+        navigator: { onLine: true },
+        document: { visibilityState: 'visible' },
+        setInterval: (callback) => {
+            tick = callback;
+            return 1;
+        },
+        clearInterval() {},
+    };
+    const load = loadModules(clock, {
+        eventemitter3: EventEmitter,
+        'hls.js': {},
+        '@common/constant': { PlayerState, ErrorReason: { EmptyResource: 0 }, LogLevel: {} },
+        '@infra/requestForwarder/renderer': {},
+        '@infra/tauriBridge/bridges/data/pathUtils': { isWindowsHost: () => false },
+        './streamSpec': {},
+        './diagnostics': {
+            logPlayback() {},
+            playbackSessionId: 'test',
+            summarizeSource: () => ({}),
+            summarizePlaybackError: () => ({}),
+        },
+    });
+    const { createAudioController } = load(`${trackRoot}/audioController.ts`);
+    const { shouldRetryPlaybackNetwork, PlaybackStartError } = load(
+        `${trackRoot}/playbackRecovery.ts`,
+    );
+    const controller = createAudioController();
+    let issue;
+    controller.on('error', (_reason, detail) => {
+        issue = detail;
+    });
+    controller.playRequested = true;
+    controller.observedPlaying = true;
+    controller.confirmedProgress = true;
+    controller.startProgressWatch();
+    await clock.advance(12_000);
+    tick();
+    assert.equal(issue.kind, 'playback-stalled');
+    assert.equal(issue.network, false);
+    assert.equal(issue.waitingForData, true);
+    assert.equal(shouldRetryPlaybackNetwork(new PlaybackStartError('media', issue)), true);
+});
+
+test('网络波动按 1/2/4 秒重试同一线路，没有备源也能恢复', async () => {
+    const { clock, run, PlaybackStartError } = recovery();
+    const calls = [];
+    let plays = 0;
+    const result = run({
+        primary: async () => '原源',
+        retryNetwork: async (source) => {
+            calls.push([source, clock.performance.now()]);
+            return source;
+        },
+        play: async () => {
+            if (++plays <= 3)
+                throw new PlaybackStartError('media', { kind: 'media-error', network: true });
+        },
+    });
+    await clock.advance(7_000);
+    assert.equal((await result).source, '原源');
+    assert.deepEqual(calls, [
+        ['原源', 1_000],
+        ['原源', 3_000],
+        ['原源', 7_000],
+    ]);
+});
+
+test('持续断网最多重试三次，不换源且不会启动无限等待', async () => {
+    const { clock, run, PlaybackStartError } = recovery();
+    let retries = 0;
+    let alternatives = 0;
+    const result = run({
+        primary: async () => '原源',
+        alternatives: async () => {
+            alternatives++;
+            return [async () => '备源'];
+        },
+        retryNetwork: async (source) => {
+            retries++;
+            return source;
+        },
+        play: async () => {
+            throw new PlaybackStartError('media', { kind: 'fetch-error', network: true });
+        },
+    });
+    await clock.advance(7_000);
+    assert.equal((await result).status, 'network-failed');
+    assert.equal(retries, 3);
+    assert.equal(alternatives, 0);
+    await clock.advance(30_000);
+    assert.equal(retries, 3);
+});
+
+test('取址断网可重取原来源；重试后出现解码故障则走原有备源而不继续网络重试', async () => {
+    const { clock, run, PlaybackStartError } = recovery();
+    const calls = [];
+    const result = run({
+        primary: async () => {
+            throw new Error('network');
+        },
+        retryNetwork: async (source) => {
+            calls.push(source);
+            return '原源';
+        },
+        alternatives: async () => [async () => '备源'],
+        play: async (source) => {
+            if (source === '原源')
+                throw new PlaybackStartError('media', { kind: 'media-error', code: 3 });
+        },
+    });
+    await clock.advance(1_000);
+    assert.equal((await result).source, '备源');
+    assert.deepEqual(calls, [undefined]);
+});
+
+test('取消网络重试的延时和在途取址后，迟到结果不能起播', async () => {
+    for (const cancelAt of [500, 1_100]) {
+        const { clock, controller, run, PlaybackStartError } = recovery();
+        let retried = 0;
+        let played = 0;
+        let requestSignal;
+        const result = run({
+            failure: {
+                error: new PlaybackStartError('media', { kind: 'fetch-error', network: true }),
+                source: '原源',
+            },
+            retryNetwork: async (_source, { signal }) => {
+                requestSignal = signal;
+                retried++;
+                return clock.after(3_000, '迟到');
+            },
+            play: async () => {
+                played++;
+            },
+        });
+        await clock.advance(cancelAt);
+        controller.abort();
+        await flush();
+        assert.equal((await result).status, 'cancelled');
+        await clock.advance(12_000);
+        assert.equal(retried, cancelAt < 1_000 ? 0 : 1);
+        assert.equal(played, 0);
+        if (requestSignal) assert.equal(requestSignal.aborted, true);
+    }
+});
+
+test('网络重试和取址共用 12 秒期限，最后的迟到响应不能起播', async () => {
+    const { clock, run, PlaybackStartError } = recovery();
+    let played = 0;
+    let signal;
+    const result = run({
+        failure: {
+            error: new PlaybackStartError('media', { kind: 'media-error', network: true }),
+            source: '原源',
+        },
+        retryNetwork: async (_source, window) => {
+            signal = window.signal;
+            return clock.after(20_000, '迟到');
+        },
+        play: async () => {
+            played++;
+        },
+    });
+    await clock.advance(12_000);
+    assert.equal((await result).status, 'network-failed');
+    assert.equal(signal.aborted, true);
+    await clock.advance(30_000);
+    assert.equal(played, 0);
+});
+
+test('已知断网后重载仍无响应，按网络期限停止而不把超时误当坏源', async () => {
+    const { clock, run, PlaybackStartError } = recovery();
+    let alternatives = 0;
+    const result = run({
+        failure: {
+            error: new PlaybackStartError('media', { kind: 'fetch-error', network: true }),
+            source: '原源',
+        },
+        retryNetwork: async (source) => source,
+        alternatives: async () => {
+            alternatives++;
+            return [async () => '备源'];
+        },
+        play: async () => new Promise(() => {}),
+    });
+    await clock.advance(12_000);
+    assert.equal((await result).status, 'network-failed');
+    assert.equal(alternatives, 0);
+});
+
+test('不允许网络重试的本地源仍沿用原有失败处理，不增加重试等待', async () => {
+    const { clock, run, PlaybackStartError } = recovery();
+    let retries = 0;
+    const result = run({
+        primary: async () => '本地源',
+        canRetryNetwork: () => false,
+        retryNetwork: async (source) => {
+            retries++;
+            return source;
+        },
+        play: async () => {
+            throw new PlaybackStartError('media', { kind: 'media-error', network: true });
+        },
+    });
+    await clock.advance(100);
+    assert.equal((await result).status, 'failed');
+    assert.equal(retries, 0);
+});
 
 test('第 3.5 秒准备备源，慢主源不用等到取流超时才进入换源', async () => {
     const { clock, run } = recovery();
@@ -504,6 +792,160 @@ function trackPlayer({
     player.bindAudioEvents();
     return { player, media, clock, values, kv, trace, history, config, PlayerState, ErrorReason };
 }
+
+test('播放中断网重载原线路，保留断点与音质，真实进度确认后才退出缓冲', async () => {
+    const { player, media, clock, values, trace, PlayerState } = trackPlayer({
+        provider: async ({ quality }) => ({ url: 'https://fixture.invalid/original', quality }),
+    });
+    const started = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await started;
+    player.consecutiveErrors = 2;
+    media.emit('timeUpdate', { currentTime: 37, duration: 180 });
+    media.fail({ kind: 'media-error', code: 2, network: true });
+    await clock.advance(1_100);
+    assert.equal(values.get('playerState'), PlayerState.Buffering);
+    assert.equal(media.source.url, 'https://fixture.invalid/original');
+    assert.equal(media.source.quality, 'high');
+    assert.equal(player.consecutiveErrors, 2);
+    assert.deepEqual(
+        trace.filter(([event]) => event === 'seek'),
+        [['seek', 37]],
+    );
+    assert.equal(trace.filter(([event]) => event === 'resolve').length, 1);
+    media.go();
+    await flush();
+    assert.equal(values.get('playerState'), PlayerState.Playing);
+    assert.equal(values.get('currentMusic').id, '1');
+    assert.equal(values.get('playbackSource').pluginHash, 'primary');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'high');
+    assert.equal(player.consecutiveErrors, 0);
+    assert.equal(
+        trace.some(([event]) => event === 'error-skip-next'),
+        false,
+    );
+});
+
+test('取址持续断网不跳歌、不计入坏源计数，停止后保留当前曲目可手动继续', async () => {
+    const { player, clock, values, trace, PlayerState } = trackPlayer({
+        provider: async () => {
+            throw new Error('network');
+        },
+    });
+    player.consecutiveErrors = 1;
+    const started = player.playIndex(0);
+    await clock.advance(7_000);
+    await started;
+    assert.equal(values.get('playerState'), PlayerState.Paused);
+    assert.equal(values.get('currentMusic').id, '1');
+    assert.equal(player.consecutiveErrors, 1);
+    assert.equal(trace.filter(([event]) => event === 'resolve').length, 4);
+    assert.equal(
+        trace.some(([event]) => event === 'error-skip-next'),
+        false,
+    );
+    assert.ok(
+        trace.some(([event, key]) => event === 'toast' && key === 'playback.network_retry_failed'),
+    );
+});
+
+test('取址网络重试锁定首次插件和请求音质，不嵌套音质回退或瞬态重试', async () => {
+    const calls = [];
+    let fail = true;
+    const { player, media, clock, values } = trackPlayer({
+        provider: async (params) => {
+            calls.push(params);
+            if (fail) {
+                fail = false;
+                throw new Error('network');
+            }
+            return { url: 'https://fixture.invalid/original', quality: params.quality };
+        },
+    });
+    const started = player.playIndex(0);
+    await clock.advance(1_000);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].hash, calls[0].hash);
+    assert.equal(calls[1].quality, 'high');
+    assert.equal(calls[1].exactSource, true);
+    assert.equal(calls[1].retryTransient, false);
+    assert.deepEqual(Array.from(calls[1].qualityOrder), ['high']);
+    media.go();
+    await started;
+    assert.equal(values.get('playbackSource').pluginHash, 'primary');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'high');
+});
+
+test('重试等待期间拖动进度再暂停恢复，保留新断点但不算实际播放确认', async () => {
+    const { player, media, clock, values, kv, trace } = trackPlayer({
+        provider: async ({ quality }) => ({ url: 'https://fixture.invalid/original', quality }),
+    });
+    const started = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await started;
+    media.emit('timeUpdate', { currentTime: 37, duration: 180 });
+    player.consecutiveErrors = 2;
+    media.fail({ kind: 'media-error', code: 2, network: true });
+    await clock.advance(500);
+    player.seekTo(70);
+    player.pause();
+    assert.equal(values.get('progress').currentTime, 70);
+    assert.equal(kv.get('player.currentProgress'), 70);
+    assert.equal(player.consecutiveErrors, 2);
+    player.resume();
+    await clock.advance(600);
+    assert.deepEqual(
+        trace.filter(([event]) => event === 'seek'),
+        [
+            ['seek', 70],
+            ['seek', 70],
+        ],
+    );
+    media.go();
+    await flush();
+    assert.equal(player.consecutiveErrors, 0);
+});
+
+test('网络重试等待时暂停或切歌，旧重试不能重新出声或覆盖新曲目', async () => {
+    for (const action of ['pause', 'skip']) {
+        const { player, media, clock, values, trace, PlayerState } = trackPlayer({
+            provider: async ({ quality, musicItem }) => ({
+                url: `https://fixture.invalid/${musicItem.id}`,
+                quality,
+            }),
+        });
+        const started = player.playIndex(0);
+        await clock.advance(100);
+        media.go();
+        await started;
+        media.fail({ kind: 'fetch-error', network: true });
+        await clock.advance(500);
+        if (action === 'pause') {
+            player.pause();
+        } else {
+            const next = player.playIndex(1);
+            await clock.advance(600);
+            media.go();
+            await next;
+        }
+        await clock.advance(12_100);
+        assert.equal(values.get('currentMusic').id, action === 'pause' ? '1' : '2');
+        assert.equal(
+            values.get('playerState'),
+            action === 'pause' ? PlayerState.Paused : PlayerState.Playing,
+        );
+        assert.equal(
+            trace.filter(([event, url]) => event === 'assign' && url.endsWith('/1')).length,
+            1,
+        );
+        assert.equal(
+            trace.some(([event]) => event === 'network-retry-exhausted'),
+            false,
+        );
+    }
+});
 
 test('备源地址和无进度的 playing 不算成功；进度确认后更新来源、清零且保留歌单身份', async () => {
     const { player, media, clock, values, kv, trace, history, PlayerState } = trackPlayer({

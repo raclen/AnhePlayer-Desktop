@@ -293,6 +293,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                     ) {
                         this.failPlayback(ErrorReason.EmptyResource, {
                             kind: 'startup-no-progress',
+                            waitingForData:
+                                this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA,
                         });
                     }
                 }, this.START_PROGRESS_TIMEOUT);
@@ -639,7 +641,12 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 this.confirmedProgress &&
                 performance.now() - this.lastProgressAt >= this.STALL_TIMEOUT
             ) {
-                this.failPlayback(ErrorReason.EmptyResource, { kind: 'playback-stalled' });
+                this.failPlayback(ErrorReason.EmptyResource, {
+                    kind: 'playback-stalled',
+                    network: navigator.onLine === false,
+                    // 热点仍连着但外网中断时 onLine 可能为 true，缺数据仍可有限重载。
+                    waitingForData: this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA,
+                });
             }
         }, 1000);
     }

@@ -614,8 +614,12 @@ class TrackPlayer {
     seekTo(seconds: number): void {
         if (isRadioMedia(store.get(currentMusicAtom)) || !Number.isFinite(seconds)) return;
         this.cancelNextAddress();
-        if (this.playbackTask) this.playbackTask.seekPosition = Math.max(0, seconds);
-        this.audioController.seekTo(seconds);
+        const position = Math.max(0, seconds);
+        if (this.playbackTask) this.playbackTask.seekPosition = position;
+        // 显式拖动的目标独立于媒体进度确认，暂停取消任务后也要保留这个断点。
+        store.set(progressAtom, { ...store.get(progressAtom), currentTime: position });
+        syncKV.set('player.currentProgress', position);
+        this.audioController.seekTo(position);
     }
 
     // ─── 队列代理 ───
@@ -1345,6 +1349,36 @@ class TrackPlayer {
             refresh: shouldRecover
                 ? (source, stage) => this.refreshTrackSource(source, stage, task.id)
                 : undefined,
+            retryNetwork:
+                shouldRecover && track.platform !== LOCAL_PLUGIN_NAME
+                    ? async (source, stage) => {
+                          // 已交付的网络线路只重载，不因热点掉线换平台或降低音质。
+                          if (source) return source;
+                          const music = await loadTrack();
+                          throwIfLxCancelled(stage.signal);
+                          if (!initialHash) return null;
+                          return this.resolvePluginSource(
+                              music,
+                              requestedQuality,
+                              initialHash,
+                              stage,
+                              {
+                                  exactSource: true,
+                                  fixedQuality: true,
+                                  retryTransient: false,
+                              },
+                          );
+                      }
+                    : undefined,
+            canRetryNetwork: (source) => source?.provider !== 'downloaded',
+            onNetworkRetry: (attempt) => {
+                store.set(playerStateAtom, PlayerState.Buffering);
+                logPlayback('network-retry', {
+                    actionId: task.id,
+                    attempt,
+                    remainingMs: playbackTimeLeft(task),
+                });
+            },
             canUse: (source) => !source.hash || canTry(source.hash),
             onYieldPrimary: () => this.activeSource ?? undefined,
             onFailure: (error, source) => {
@@ -1485,6 +1519,15 @@ class TrackPlayer {
         store.set(playerStateAtom, PlayerState.Paused);
         if (isRadioMedia(track)) {
             showToast(i18n.t('radio.play_failed'), { type: 'warn' });
+            return;
+        }
+        if (result.status === 'network-failed') {
+            logPlayback(
+                'network-retry-exhausted',
+                { actionId: task.id, elapsedMs: Math.round(performance.now() - task.startedAt) },
+                LogLevel.Warn,
+            );
+            showToast(i18n.t('playback.network_retry_failed'), { type: 'warn' });
             return;
         }
         // 本地 WMA 失败有确定原因（编码不支持、受保护、读取失败等），

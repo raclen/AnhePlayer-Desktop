@@ -10,6 +10,7 @@ import { cn } from '@common/cn';
 import { isRadioMedia } from '@common/radioBrowser';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import appConfig from '@infra/appConfig/renderer';
+import { usePlugins } from '@infra/pluginManager/renderer/hooks';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { FavoriteButton } from '../../business/FavoriteButton';
 import { DownloadButton } from '../../business/DownloadButton';
@@ -28,6 +29,7 @@ import { ProgressBar, TimeDisplay } from './ProgressBar';
 import VolumePopover from './VolumePopover';
 import SpeedPopover from './SpeedPopover';
 import QualityPopover from './QualityPopover';
+import { formatSourcePlatform, getPlaybackPlatformLabel } from './sourcePlatformLabel';
 import './index.scss';
 
 // ─── PlayerBar ───
@@ -49,6 +51,7 @@ export default function PlayerBar() {
     const currentMusic = useCurrentMusic();
     const repeatMode = useRepeatMode();
     const playbackSource = usePlaybackSource();
+    const plugins = usePlugins();
 
     const [enableDesktopLyric] = useConfigValue('lyric.enableDesktopLyric');
 
@@ -64,17 +67,21 @@ export default function PlayerBar() {
     }, [isRadio]);
 
     // 优先展示实际播放来源：自动换源后可能与歌曲原始平台不同
-    const displayPlatform = playbackSource?.platform ?? currentMusic?.platform;
+    const displayPlatform = getPlaybackPlatformLabel(
+        plugins,
+        playbackSource?.platform ?? currentMusic?.platform,
+        playbackSource?.pluginHash,
+    );
+    const originalPlatform = playbackSource?.originalPlatform;
     const sourceFallback = playbackSource?.fallback ?? false;
     // 手动换源的跨平台提示与自动换源区分开，避免误以为是失败兜底
     const sourceTitle = sourceFallback
         ? playbackSource?.manual
             ? t('playback.source_manual_hint', {
-                  original: playbackSource?.originalPlatform,
                   platform: displayPlatform,
               })
             : t('playback.source_fallback_hint', {
-                  original: playbackSource?.originalPlatform,
+                  original: originalPlatform && formatSourcePlatform(originalPlatform),
                   platform: displayPlatform,
               })
         : undefined;

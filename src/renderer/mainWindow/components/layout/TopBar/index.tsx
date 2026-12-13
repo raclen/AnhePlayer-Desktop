@@ -5,7 +5,7 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useMatch } from 'react-router';
-import { ChevronLeft, ChevronRight, Search, Minus, Square, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, Minus, X } from 'lucide-react';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
 import { searchRoute, RoutePaths } from '../../../routes';
@@ -15,6 +15,7 @@ import {
     addSearchHistory,
     clearSearchHistory,
 } from '../../../common/searchHistory';
+import WindowMaximizeButton from './WindowMaximizeButton';
 import './index.scss';
 
 export default function TopBar() {
@@ -144,10 +145,6 @@ export default function TopBar() {
         systemUtil.minimizeWindow();
     }, []);
 
-    const handleMaximize = useCallback(() => {
-        systemUtil.toggleMaximize();
-    }, []);
-
     const handleClose = useCallback(() => {
         if (appConfig.getConfigByKey('normal.closeBehavior') === 'exit_app') {
             systemUtil.exitApp();
@@ -257,14 +254,7 @@ export default function TopBar() {
                 >
                     <Minus size={14} strokeWidth={1.5} />
                 </button>
-                <button
-                    className="l-topbar__win-btn"
-                    type="button"
-                    title={t('app.maximize')}
-                    onClick={handleMaximize}
-                >
-                    <Square size={10} strokeWidth={1.5} />
-                </button>
+                <WindowMaximizeButton className="l-topbar__win-btn" />
                 <button
                     className="l-topbar__win-btn l-topbar__win-btn--close"
                     type="button"

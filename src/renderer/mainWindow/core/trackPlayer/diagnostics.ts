@@ -43,6 +43,9 @@ export function summarizePlaybackError(error: unknown) {
                   ? value.response.code
                   : undefined,
         fatal: typeof value?.fatal === 'boolean' ? value.fatal : undefined,
+        network: typeof value?.network === 'boolean' ? value.network : undefined,
+        waitingForData:
+            typeof value?.waitingForData === 'boolean' ? value.waitingForData : undefined,
     };
 }
 

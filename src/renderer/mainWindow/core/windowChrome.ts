@@ -3,10 +3,9 @@
 // ============================================================================
 //
 // 主窗口是透明窗口 + CSS 圆角（见 global.scss / App.scss）。
-// 最大化 / 全屏时窗口铺满屏幕，圆角会在屏幕四角漏出桌面，因此监听 Rust 侧
-// 在窗口尺寸变化时广播的 `main-window-chrome` 事件，把状态写到
-// `html.is-maximized`，由样式层把 `--window-radius` 归零。
+// 复用 Rust 侧广播的 `main-window-chrome` 事件，同步 CSS 圆角和窗口按钮状态。
 
+import { atom, getDefaultStore, useAtomValue } from 'jotai';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
 
 interface MainWindowChromePayload {
@@ -14,27 +13,35 @@ interface MainWindowChromePayload {
     fullscreen?: boolean;
 }
 
-function applyWindowChrome(payload?: MainWindowChromePayload | null): void {
-    const isMaximized = Boolean(payload?.maximized || payload?.fullscreen);
-    document.documentElement.classList.toggle('is-maximized', isMaximized);
-    // 原生全屏会收起交通灯，不能与仍保留标题栏的最大化状态混用。
-    document.documentElement.classList.toggle('is-fullscreen', Boolean(payload?.fullscreen));
+const store = getDefaultStore();
+const mainWindowMaximizedAtom = atom(false);
+
+export function useMainWindowMaximized(): boolean {
+    return useAtomValue(mainWindowMaximizedAtom);
 }
 
-/** 订阅主窗口最大化 / 全屏状态，驱动 `html.is-maximized` */
+function applyWindowChrome(payload?: MainWindowChromePayload | null): void {
+    const maximized = Boolean(payload?.maximized);
+    const fullscreen = Boolean(payload?.fullscreen);
+    document.documentElement.classList.toggle('is-maximized', maximized || fullscreen);
+    // 原生全屏会收起交通灯，不能与仍保留标题栏的最大化状态混用。
+    document.documentElement.classList.toggle('is-fullscreen', fullscreen);
+    store.set(mainWindowMaximizedAtom, maximized);
+}
+
+/** 订阅主窗口最大化 / 全屏状态，同步圆角和窗口控件。 */
 export function setupWindowChrome(): void {
     let receivedLiveEvent = false;
 
     tauriListen<MainWindowChromePayload>('main-window-chrome', (payload) => {
         receivedLiveEvent = true;
         applyWindowChrome(payload);
-    }).catch((err) => {
-        console.error('[windowChrome] 订阅窗口状态失败:', err);
-    });
-
-    // 启动时主动对齐一次当前状态，避免事件先于订阅到达或刷新后状态滞后；
-    // 旧宿主或远程调试下命令可能不可用，失败时静默回退到事件驱动。
-    tauriInvoke<MainWindowChromePayload>('get_main_window_chrome')
+    })
+        .catch((err) => {
+            console.error('[windowChrome] 订阅窗口状态失败:', err);
+        })
+        // 先完成订阅再读取初始状态，避免两者之间漏掉窗口变化。
+        .then(() => tauriInvoke<MainWindowChromePayload>('get_main_window_chrome'))
         .then((payload) => {
             if (!receivedLiveEvent && payload) {
                 applyWindowChrome(payload);

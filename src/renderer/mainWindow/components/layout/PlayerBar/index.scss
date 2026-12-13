@@ -320,7 +320,27 @@
         color: var(--color-text-disabled);
     }
 
+    &__source-details {
+        display: grid;
+        min-width: 0;
+        gap: var(--space-0-5);
+    }
+
+    &__source-platform {
+        overflow-wrap: anywhere;
+    }
+
+    &__source-script {
+        overflow: hidden;
+        color: var(--color-text-secondary);
+        font-size: var(--text-overline-size);
+        font-weight: var(--font-weight-medium);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     &__source-cross {
+        flex-shrink: 0;
         margin-left: auto;
         padding: 0 var(--space-1);
         border: 1px solid var(--color-border-default);
@@ -378,6 +398,13 @@
         transition:
             color var(--duration-fast) var(--ease-standard),
             background-color var(--duration-fast) var(--ease-standard);
+
+        &--source {
+            height: auto;
+            min-height: var(--space-7);
+            padding-block: var(--space-1);
+            text-align: start;
+        }
 
         &:hover {
             color: var(--color-text-primary);

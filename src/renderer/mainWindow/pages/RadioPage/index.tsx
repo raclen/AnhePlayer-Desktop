@@ -26,7 +26,6 @@ import {
     SkipBack,
     SkipForward,
     Sparkles,
-    Square,
     Trash2,
     Unlock,
     Volume1,
@@ -62,6 +61,7 @@ import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
 import { useCurrentThemePack } from '@infra/themepack/renderer';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
+import WindowMaximizeButton from '../../components/layout/TopBar/WindowMaximizeButton';
 import { RoutePaths } from '../../routes';
 import RadioBroadcastInfo from './components/RadioBroadcastInfo';
 import RadioScene, { type IRadioSceneHandle } from './components/RadioScene';
@@ -386,10 +386,6 @@ export default function RadioPage() {
 
     const handleMinimize = useCallback(() => {
         systemUtil.minimizeWindow();
-    }, []);
-
-    const handleMaximize = useCallback(() => {
-        systemUtil.toggleMaximize();
     }, []);
 
     const handleClose = useCallback(() => {
@@ -853,15 +849,7 @@ export default function RadioPage() {
                         >
                             <Minus size={14} strokeWidth={1.5} />
                         </button>
-                        <button
-                            className="p-radio-explorer__win-btn"
-                            type="button"
-                            title={t('app.maximize')}
-                            aria-label={t('app.maximize')}
-                            onClick={handleMaximize}
-                        >
-                            <Square size={10} strokeWidth={1.5} />
-                        </button>
+                        <WindowMaximizeButton className="p-radio-explorer__win-btn" />
                         <button
                             className="p-radio-explorer__win-btn p-radio-explorer__win-btn--close"
                             type="button"

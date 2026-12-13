@@ -14,6 +14,7 @@ const BACKUP_PRIORITY_GRACE_MS = 350;
 const REFRESH_RESOLVE_MS = 1_800;
 const REFRESH_BUDGET_MS = 2_500;
 const MAX_PREPARING = 2;
+const NETWORK_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 export interface PlaybackWindow {
     signal: AbortSignal;
@@ -65,6 +66,8 @@ export interface PlaybackMediaIssue {
     name?: string;
     status?: number;
     network?: boolean;
+    /** 持续缺少媒体数据只说明传输待恢复，不能据此认定音源损坏。 */
+    waitingForData?: boolean;
     type?: string;
     details?: string;
 }
@@ -76,6 +79,29 @@ export class PlaybackStartError extends Error {
     ) {
         super(kind);
     }
+}
+
+/** 网络故障或持续缺数据允许有限同线恢复；明确的 HTTP 拒绝、解码与脚本错误不重试。 */
+export function shouldRetryPlaybackNetwork(error: unknown): boolean {
+    if (error instanceof PlaybackStartError) {
+        if (error.kind !== 'media') return false;
+        const issue = error.issue;
+        if (!issue || issue.status || issue.kind === 'unsupported-resource') return false;
+        if (issue.kind === 'media-error' && issue.code && issue.code !== 2) return false;
+        return (
+            issue.network === true ||
+            (issue.waitingForData === true &&
+                (issue.kind === 'playback-stalled' || issue.kind === 'startup-no-progress'))
+        );
+    }
+    const failure = describeLxFailure(error);
+    return !failure.status && failure.code === 'network';
+}
+
+function isPlaybackTimeout(error: unknown): boolean {
+    return error instanceof PlaybackStartError
+        ? error.kind === 'timeout'
+        : describeLxFailure(error).code === 'timeout';
 }
 
 /** 仅在播放地址可能过期或实际拉流遇到网络错误时，重取一次同源地址。 */
@@ -98,6 +124,7 @@ type Attempt<T> =
 export type PlaybackRecoveryResult<T> =
     | Attempt<T>
     | { status: 'blocked' | 'cancelled' }
+    | { status: 'network-failed' }
     | { status: 'timeout' };
 
 interface PlaybackRecoveryOptions<T> {
@@ -107,6 +134,10 @@ interface PlaybackRecoveryOptions<T> {
     failure?: { error: unknown; source?: T };
     alternatives?: (window: PlaybackWindow) => Promise<readonly PlaybackSourceJob<T>[]>;
     refresh?: (source: T, window: PlaybackWindow) => Promise<T | null>;
+    /** 网络波动时优先重载同一线路；取址失败时可重新解析原来源。 */
+    retryNetwork?: (source: T | undefined, window: PlaybackWindow) => Promise<T | null>;
+    canRetryNetwork?: (source: T | undefined) => boolean;
+    onNetworkRetry?: (attempt: number) => void;
     play: (source: T, window: PlaybackWindow) => Promise<void>;
     onFailure?: (error: unknown, source?: T) => void;
     onYieldPrimary?: () => T | undefined;
@@ -232,6 +263,7 @@ export async function runPlaybackRecovery<T>(
     options: PlaybackRecoveryOptions<T>,
 ): Promise<PlaybackRecoveryResult<T>> {
     const requestedAt = performance.now();
+    let networkFailed = false;
     try {
         return await withinPlaybackWindow(
             options.window,
@@ -315,6 +347,7 @@ export async function runPlaybackRecovery<T>(
                 }
 
                 let refreshTried = false;
+                let networkRetries = 0;
                 for (;;) {
                     throwIfLxCancelled(window.signal);
                     if (
@@ -323,6 +356,44 @@ export async function runPlaybackRecovery<T>(
                     )
                         return { status: 'blocked' };
                     options.onFailure?.(failure.error, failure.source);
+                    if (
+                        options.retryNetwork &&
+                        (options.canRetryNetwork?.(failure.source) ?? true) &&
+                        shouldRetryPlaybackNetwork(failure.error)
+                    ) {
+                        networkFailed = true;
+                        const delay = NETWORK_RETRY_DELAYS_MS[networkRetries];
+                        // 与取址、媒体起播共用总期限，不能无限重试或耗尽后连跳整个队列。
+                        if (
+                            delay === undefined ||
+                            playbackTimeLeft(window) <= delay + MIN_MEDIA_BUDGET_MS
+                        )
+                            return { status: 'network-failed' };
+                        networkRetries++;
+                        options.onNetworkRetry?.(networkRetries);
+                        await waitForBudgetTick(delay, window.signal);
+                        throwIfLxCancelled(window.signal);
+                        const previous = failure.source;
+                        const networkError = failure.error;
+                        try {
+                            const source = await options.retryNetwork(previous, window);
+                            if (source == null) throw new PlaybackStartError('no-source');
+                            const result = await tryMedia(source, window, BACKUP_LOAD_MS);
+                            if (result.status === 'playing') return result;
+                            // 已知断网后的无响应不构成坏源证据，仍受同一重试次数/期限限制。
+                            failure = isPlaybackTimeout(result.error)
+                                ? { ...result, error: networkError }
+                                : result;
+                        } catch (error) {
+                            failure = {
+                                status: 'failed',
+                                error: isPlaybackTimeout(error) ? networkError : error,
+                                source: previous,
+                            };
+                        }
+                        continue;
+                    }
+                    networkFailed = false;
                     if (!pool) return failure;
                     pool.activate();
                     if (
@@ -364,6 +435,7 @@ export async function runPlaybackRecovery<T>(
         );
     } catch (error) {
         if (options.window.signal.aborted) return { status: 'cancelled' };
+        if (networkFailed) return { status: 'network-failed' };
         if (playbackTimeLeft(options.window) === 0 || describeLxFailure(error).code === 'timeout') {
             return { status: 'timeout' };
         }

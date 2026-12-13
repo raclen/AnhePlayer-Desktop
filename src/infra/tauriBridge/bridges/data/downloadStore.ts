@@ -9,7 +9,7 @@
  * - 世代号（taskGeneration）拦截 pause/remove 后的过时回调
  * - 进度事件：监听 Rust tauri-download-progress，按 200ms 节流批量转发
  *
- * - 标签写入：任务完成后异步调用 Rust write_audio_meta 嵌入封面与歌词（尽力而为，失败不阻断）
+ * - 标签写入：完成通知前等待 Rust write_audio_meta 嵌入封面与歌词（失败不损坏原音频）
  */
 import { nanoid } from 'nanoid';
 import { QUALITY_KEYS, INTERNAL_SLIM_KEY } from '@common/constant';
@@ -19,6 +19,7 @@ import delay from '@common/delay';
 import { safeParse, safeStringify } from '@common/safeSerialize';
 import { CONTEXT_BRIDGE_KEY as PLUGIN_KEY } from '@infra/pluginManager/common/constant';
 import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
+import { withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import type {
     IDownloadProgress,
@@ -43,6 +44,7 @@ import {
     ensureDir,
 } from './tauriFs';
 import { tauriInvoke, tauriListen } from '../../ipc';
+import { writeDownloadMetadataWithCoverFallback } from './downloadMetadata';
 
 /** MIME → 文件扩展名映射（对齐 downloadTask.ts） */
 const MIME_TO_EXT: Record<string, string> = {
@@ -84,6 +86,25 @@ function looksLikeAudio(head: Uint8Array): boolean {
     return false;
 }
 
+/** 以实际音频容器为准，避免 FLAC 被通用 Content-Type 命名为 MP3 后无法写标签。 */
+function audioExtensionOf(head: Uint8Array, contentType: string | null): string {
+    const ascii = (start: number, end: number) =>
+        String.fromCharCode(...Array.from(head.slice(start, end)));
+    if (ascii(0, 4) === 'fLaC') return '.flac';
+    if (ascii(0, 4) === 'OggS')
+        return ascii(0, head.length).includes('OpusHead') ? '.opus' : '.ogg';
+    if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return '.wav';
+    if (ascii(4, 8) === 'ftyp') return '.m4a';
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3)
+        return '.webm';
+    if (ascii(0, 3) === 'ID3') return '.mp3';
+    if (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) {
+        return (head[1] & 0xf6) === 0xf0 ? '.aac' : '.mp3';
+    }
+    const mime = (contentType ?? '').split(';')[0].trim().toLowerCase();
+    return MIME_TO_EXT[mime] ?? '.mp3';
+}
+
 interface IDownloadData {
     tasks: IDownloadTask[];
 }
@@ -117,6 +138,8 @@ class DownloadStore {
 
     /** 活跃执行（taskId → Promise）：pause/remove 时等待其真正退出，避免新旧写入冲突 */
     private activeExecutions = new Map<string, Promise<void>>();
+    /** 暂停或删除时结束附加资源搜索，但仍等待正在执行的原生文件写入。 */
+    private metadataControllers = new Map<string, AbortController>();
     /** 世代号：pause/remove/retry 时递增，使过时的异步回调失效 */
     private taskGeneration = new Map<string, number>();
 
@@ -366,14 +389,14 @@ class DownloadStore {
 
     /**
      * 嵌入封面/歌词标签
-     * - 封面上抛 artwork URL，由 Rust 侧直接下载（http_request 仅支持文本，二进制走不了）；
-     *   封面取自 musicItem.artwork（网络 URL）；歌词优先取 rawLrc，
+     * - 原封面不可用时跨平台精确匹配，由 Rust 侧直接下载并验证图片；歌词优先取 rawLrc，
      *   rich-only 时用 LyricParser 转成标准行级 LRC 回退
-     * - 失败仅告警，不影响已完成的下载
+     * - 失败仅告警，不影响已下载音频入库
      */
     private async embedMetadata(
         task: IDownloadTask,
         musicItem: IMusic.IMusicItem | null,
+        signal?: AbortSignal,
     ): Promise<void> {
         try {
             if (!musicItem || !task.filePath) return;
@@ -382,10 +405,11 @@ class DownloadStore {
             let lyrics: string | null = null;
             try {
                 const pluginMod = (window as any)[PLUGIN_KEY];
-                const lyricSource = (await pluginMod?.getLyric?.(musicItem)) as
-                    | ILyric.ILyricSource
-                    | null
-                    | undefined;
+                const lyricSource = (await withLxTimeout(
+                    Promise.resolve(pluginMod?.getLyric?.(musicItem)),
+                    15_000,
+                    signal,
+                )) as ILyric.ILyricSource | null | undefined;
                 if (lyricSource?.rawLrc) {
                     lyrics = lyricSource.rawLrc;
                 } else if (
@@ -404,19 +428,17 @@ class DownloadStore {
                             lyricSource,
                         }).toString();
                         lyrics = converted || lyricSource.translation || null;
-                    } catch (err) {
-                        console.warn('[download] 富歌词转标准 LRC 失败:', err);
+                    } catch {
+                        console.warn('[download] 富歌词转标准 LRC 失败');
                         lyrics = lyricSource.translation || null;
                     }
                 }
-            } catch (err) {
-                console.warn('[download] 获取歌词失败:', err);
+            } catch {
+                if (signal?.aborted) return;
+                console.warn('[download] 获取歌词失败');
             }
 
-            const coverUrl =
-                typeof musicItem.artwork === 'string' && /^https?:\/\//i.test(musicItem.artwork)
-                    ? musicItem.artwork
-                    : null;
+            const coverUrl = typeof musicItem.artwork === 'string' ? musicItem.artwork : null;
 
             // 下载时同步写入标题/歌手/专辑等文本标签，后续本地扫描可直接读取。
             const textOf = (value: unknown): string | undefined => {
@@ -441,7 +463,10 @@ class DownloadStore {
             const title = textOf(musicItem.title) ?? textOf(task.title);
             const artist = textOf(musicItem.artist) ?? textOf(task.artist);
             const album = textOf(musicItem.album) ?? textOf(task.album);
-            const year = textOf(musicItem.year) ?? textOf(musicItem.releaseDate);
+            const year =
+                textOf(musicItem.year) ??
+                positiveIntOf(musicItem.year)?.toString() ??
+                textOf(musicItem.releaseDate);
             const track = positiveIntOf(musicItem.track);
             const disc = positiveIntOf(musicItem.disc);
             const genre = textOf(musicItem.genre);
@@ -460,20 +485,39 @@ class DownloadStore {
                 return;
             }
 
-            await tauriInvoke('write_audio_meta', {
-                filePath: task.filePath,
-                coverUrl,
-                lyrics,
-                title,
-                artist,
-                album,
-                year,
-                track,
-                disc,
-                genre,
-            });
-        } catch (err) {
-            console.warn('[download] 写入封面/歌词标签失败:', err);
+            const pluginMod = (window as any)[PLUGIN_KEY];
+            await writeDownloadMetadataWithCoverFallback(
+                musicItem,
+                {
+                    filePath: task.filePath,
+                    coverUrl,
+                    lyrics,
+                    title,
+                    artist,
+                    album,
+                    year,
+                    track,
+                    disc,
+                    genre,
+                },
+                {
+                    getPlugins: async () => {
+                        const [plugins, meta] = await Promise.all([
+                            pluginMod?.getAllPlugins?.() ?? [],
+                            pluginMod?.getAllPluginMeta?.() ?? {},
+                        ]);
+                        return (plugins as IPlugin.IPluginDelegate[]).filter(
+                            (plugin) => meta[plugin.hash]?.enabled !== false,
+                        );
+                    },
+                    callPluginMethod: (params) =>
+                        pluginMod.callPluginMethod({ ...params, timeoutMs: 5_000, signal }),
+                    writeMeta: (args) => tauriInvoke<boolean>('write_audio_meta', { ...args }),
+                    signal,
+                },
+            );
+        } catch {
+            if (!signal?.aborted) console.warn('[download] 写入封面/歌词标签失败');
         }
     }
 
@@ -601,8 +645,7 @@ class DownloadStore {
             }
 
             // 6. 扩展名推断 + 重名避让（排他占位）+ rename
-            const mime = (result?.contentType ?? '').split(';')[0].trim().toLowerCase();
-            const ext = MIME_TO_EXT[mime] ?? '.mp3';
+            const ext = audioExtensionOf(head, result?.contentType ?? null);
             const finalPath = await this.resolveFinalPath(baseFilePath, ext);
             try {
                 await renamePath(task.tempPath!, finalPath);
@@ -613,12 +656,27 @@ class DownloadStore {
             }
             task.filePath = finalPath;
 
-            // 7. 原子收尾
-            const completed = await this.completeDownload(task, musicItem, baseFilePath);
-            // 8. 嵌入封面/歌词标签（尽力而为，不阻断任务完成）
-            if (completed) {
-                void this.embedMetadata(task, musicItem);
+            // 7. 等待内嵌标签处理结束，不能先显示完成再让后台改写同一个文件。
+            const controller = new AbortController();
+            this.metadataControllers.set(task.id, controller);
+            if (this.isStale(task.id, generation)) controller.abort();
+            try {
+                await this.embedMetadata(task, musicItem, controller.signal);
+            } finally {
+                this.metadataControllers.delete(task.id);
             }
+            if (this.isStale(task.id, generation)) {
+                // 暂停/删除在等待原生写入结束后收尾，不留下已发布却未入库的孤立文件。
+                try {
+                    await renamePath(finalPath, task.tempPath!);
+                } catch {
+                    await removePath(finalPath);
+                }
+                task.filePath = baseFilePath;
+                return;
+            }
+            // 8. 原子收尾，资源缺失或标签失败不阻断已下载音频入库。
+            await this.completeDownload(task, musicItem, baseFilePath);
         } catch (err: any) {
             const message = err?.message ?? String(err);
             // 用户取消（pause/remove/retry 已处理状态），静默退出
@@ -716,6 +774,7 @@ class DownloadStore {
         if (task.status === 'paused') return;
 
         this.taskGeneration.set(taskId, (this.taskGeneration.get(taskId) ?? 0) + 1);
+        this.metadataControllers.get(taskId)?.abort();
         this.pendingQueue = this.pendingQueue.filter((id) => id !== taskId);
         task.status = 'paused';
         task.updatedAt = Date.now();
@@ -776,6 +835,7 @@ class DownloadStore {
         const task = data.tasks.find((t) => t.id === taskId);
 
         this.taskGeneration.set(taskId, (this.taskGeneration.get(taskId) ?? 0) + 1);
+        this.metadataControllers.get(taskId)?.abort();
         this.pendingQueue = this.pendingQueue.filter((id) => id !== taskId);
         tauriInvoke('download_cancel', { taskId }).catch(() => {});
         const execution = this.activeExecutions.get(taskId);

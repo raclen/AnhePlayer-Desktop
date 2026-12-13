@@ -33,6 +33,8 @@ export interface IMatchTrackParams<T> {
     extract: (candidate: IMusic.IMusicItem, platform: string) => Promise<T | null> | T | null;
     /** 可选偏好校验：满足时立即返回（如同步歌词），否则暂存兜底并继续跨平台寻找更优结果 */
     isPreferredResult?: (result: T) => boolean;
+    /** 下载等场景可在候选截断前额外排除不同版本或明显不同的时长。 */
+    isCandidateEligible?: (candidate: IMusic.IMusicItem) => boolean;
 }
 
 const IGNORED_ARTISTS = new Set([
@@ -135,6 +137,21 @@ export function toDurationSeconds(duration: unknown): number {
         }
     }
     return -1;
+}
+
+/** 同名同歌手也不能自动把现场、伴奏或明显不同时长的版本作为下载封面来源。 */
+export function isCompatibleTrackVersion(
+    target: IMusic.IMusicItem,
+    candidate: IMusic.IMusicItem,
+): boolean {
+    const title = normalizeText(target.title);
+    const candidateTitle = normalizeText(candidate.title);
+    if (VARIANT_KEYWORDS.some((key) => title.includes(key) !== candidateTitle.includes(key))) {
+        return false;
+    }
+    const duration = toDurationSeconds(target.duration);
+    const candidateDuration = toDurationSeconds(candidate.duration);
+    return duration <= 0 || candidateDuration <= 0 || Math.abs(duration - candidateDuration) <= 20;
 }
 
 function containsMeaningfully(haystack: string, needle: string): boolean {
@@ -400,6 +417,7 @@ export async function matchTrackAcrossPlugins<T>(
         excludeOwnPlatform = true,
         extract,
         isPreferredResult,
+        isCandidateEligible,
     } = params;
 
     const queries = buildTrackMatchQueries(musicItem);
@@ -424,7 +442,7 @@ export async function matchTrackAcrossPlugins<T>(
                     ? searchResult.data
                     : [];
                 const ranked = rankTrackCandidates(
-                    list,
+                    isCandidateEligible ? list.filter(isCandidateEligible) : list,
                     query.title,
                     query.artist,
                     targetDurationSec,

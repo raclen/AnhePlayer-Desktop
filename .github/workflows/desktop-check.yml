@@ -78,7 +78,7 @@ jobs:
                   src-tauri/src/commands/download.rs src-tauri/src/commands/local_meta.rs
                   src-tauri/src/commands/forwarder.rs src-tauri/src/commands/forwarder_icy.rs
                   src-tauri/src/commands/forwarder_upstream.rs src-tauri/src/commands/netease.rs
-                  src-tauri/src/commands/qq.rs
+                  src-tauri/src/commands/qq.rs src-tauri/src/commands/audio_tag.rs
 
             - name: Run non-UI regression tests
               run: >-
@@ -92,6 +92,7 @@ jobs:
                   scripts/amll-lyric.test.cjs scripts/amll-source.test.cjs scripts/lyric-effects.test.cjs
                   scripts/netease-account.test.cjs scripts/qq-account.test.cjs
                   scripts/qq-login-callback.test.cjs scripts/updater-manifest.test.mjs
+                  scripts/download-metadata.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit
@@ -109,3 +110,4 @@ jobs:
                   commands::download::tests commands::local_meta::scan_tests wma::
                   commands::forwarder_icy::tests commands::forwarder_upstream::tests commands::http_proxy::radio_tests
                   commands::netease::tests commands::qq::tests
+                  commands::audio_tag::tests

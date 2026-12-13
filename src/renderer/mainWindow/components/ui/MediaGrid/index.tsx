@@ -1,19 +1,22 @@
 import React, {
-    useRef,
     useCallback,
-    useEffect,
+    useMemo,
     type MouseEvent as ReactMouseEvent,
     type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Play } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { VirtuosoGrid, type GridComponents } from 'react-virtuoso';
 import { cn } from '@common/cn';
 import { RequestStatus } from '@common/constant';
 import { Artwork } from '../Artwork';
 import { ListFooter } from '../ListFooter';
 import { StatusPlaceholder } from '../StatusPlaceholder';
 import './index.scss';
+
+// 与主窗口全局滚动容器保持一致，复用 SongTable 的虚拟化方案。
+const SCROLL_CONTAINER_SELECTOR = '.l-app-shell__content';
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -68,10 +71,38 @@ export interface MediaGridProps<T extends IMediaGridItem = IMusic.IMusicSheetIte
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+// Virtuoso components —— 用 grid 布局替换默认 flex，同时保留虚拟化 spacer
+// ────────────────────────────────────────────────────────────────────────────
+
+interface GridContext {
+    footer?: ReactNode;
+}
+
+/**
+ * List 容器：Virtuoso 会通过 style 传入 paddingTop/paddingBottom 作为虚拟化留白，
+ * 必须原样透传，否则滚动高度塌陷。grid 布局的 gap 由 media-grid__grid class 提供，
+ * Virtuoso 通过读取该元素的 columnGap/rowGap 计算列数与行高。
+ */
+function GridList({ children, style, className }: React.HTMLAttributes<HTMLDivElement>) {
+    return (
+        <div style={style} className={cn('media-grid__grid', className)}>
+            {children}
+        </div>
+    );
+}
+
+function makeComponents(footer: ReactNode): GridComponents<GridContext> {
+    return {
+        List: GridList,
+        Footer: () => <>{footer}</>,
+    };
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 // MediaGrid — 主组件
 // ────────────────────────────────────────────────────────────────────────────
 
-/** 响应式媒体卡片网格。 */
+/** 响应式媒体卡片网格（虚拟化）。 */
 export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
     data,
     onItemClick,
@@ -91,25 +122,53 @@ export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
     className,
 }: MediaGridProps<T>) {
     const { t } = useTranslation();
-    const sentinelRef = useRef<HTMLDivElement>(null);
 
-    useEffect(() => {
-        if (!enableLoadMore || !onLoadMore) return;
-        const sentinel = sentinelRef.current;
-        if (!sentinel) return;
-
-        const observer = new IntersectionObserver(
-            (entries) => {
-                if (entries[0]?.isIntersecting && loadMoreStatus !== RequestStatus.Pending) {
-                    onLoadMore();
-                }
-            },
-            { rootMargin: '200px' },
+    const scrollParent = useMemo(() => {
+        return (
+            (document.querySelector(SCROLL_CONTAINER_SELECTOR) as HTMLElement | null) ?? undefined
         );
+    }, []);
 
-        observer.observe(sentinel);
-        return () => observer.disconnect();
-    }, [enableLoadMore, onLoadMore, loadMoreStatus]);
+    const canLoadMore = enableLoadMore && !!onLoadMore && loadMoreStatus !== RequestStatus.Pending;
+
+    const handleEndReached = useCallback(() => {
+        if (canLoadMore) {
+            onLoadMore?.();
+        }
+    }, [canLoadMore, onLoadMore]);
+
+    const components = useMemo(
+        () =>
+            makeComponents(
+                enableLoadMore ? (
+                    <ListFooter
+                        status={loadMoreStatus ?? RequestStatus.Done}
+                        onRetry={onLoadMoreRetry}
+                    />
+                ) : null,
+            ),
+        [enableLoadMore, loadMoreStatus, onLoadMoreRetry],
+    );
+
+    const itemContent = useCallback(
+        (_index: number, item: T) => (
+            <MediaCard
+                item={item}
+                subtitle={getSubtitle?.(item) ?? item.artist}
+                playLabel={t('playback.play_item', { title: item.title })}
+                onItemClick={onItemClick}
+                onItemContextMenu={onItemContextMenu}
+                onPlayClick={onPlayClick}
+                placeholderIcon={placeholderIcon}
+            />
+        ),
+        [getSubtitle, t, onItemClick, onItemContextMenu, onPlayClick, placeholderIcon],
+    );
+
+    const computeItemKey = useCallback(
+        (_index: number, item: T) => `${item.platform ?? ''}\0${item.id}`,
+        [],
+    );
 
     if (data.length === 0) {
         if (requestStatus === RequestStatus.Pending) {
@@ -142,28 +201,17 @@ export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
 
     return (
         <div className={cn('media-grid', className)}>
-            <div className="media-grid__grid">
-                {data.map((item) => (
-                    <MediaCard
-                        key={`${item.platform ?? ''}\0${item.id}`}
-                        item={item}
-                        subtitle={getSubtitle?.(item) ?? item.artist}
-                        playLabel={t('playback.play_item', { title: item.title })}
-                        onItemClick={onItemClick}
-                        onItemContextMenu={onItemContextMenu}
-                        onPlayClick={onPlayClick}
-                        placeholderIcon={placeholderIcon}
-                    />
-                ))}
-            </div>
-
-            {enableLoadMore && <div ref={sentinelRef} className="media-grid__sentinel" />}
-            {enableLoadMore && (
-                <ListFooter
-                    status={loadMoreStatus ?? RequestStatus.Done}
-                    onRetry={onLoadMoreRetry}
-                />
-            )}
+            <VirtuosoGrid
+                data={data}
+                className="media-grid__viewport"
+                customScrollParent={scrollParent}
+                useWindowScroll={!scrollParent}
+                increaseViewportBy={320}
+                endReached={canLoadMore ? handleEndReached : undefined}
+                computeItemKey={computeItemKey}
+                itemContent={itemContent}
+                components={components}
+            />
         </div>
     );
 }

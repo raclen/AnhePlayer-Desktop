@@ -10,15 +10,20 @@
 //   PlayFAB: 36×36, bg brand, pill, opacity 0→1 on hover, bottom-right
 // ────────────────────────────────────────────────────────────────────────────
 
+// VirtuosoGrid 的 scroller 在 customScrollParent 模式下复用全局滚动容器，
+// 给一个视口高度兜底，避免首屏测量前 scroller 塌陷导致列表不渲染。
+.media-grid {
+    min-height: 240px;
+}
+
+.media-grid__viewport {
+    width: 100%;
+}
+
 .media-grid__grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
     gap: var(--space-6); // 24px
-}
-
-.media-grid__sentinel {
-    height: 1px;
-    pointer-events: none;
 }
 
 // ── 卡片 ──

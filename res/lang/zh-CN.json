@@ -315,7 +315,9 @@
         "autoplay_blocked": "自动播放被拦截，请手动点击播放",
         "source_same_catalog_toast": "已切换到同平台的备用音源，继续播放",
         "source_fallback_hint": "已从「{{original}}」切换到「{{platform}}」，播放版本可能与原曲不同",
-        "source_fallback_toast": "已从「{{original}}」切换到「{{platform}}」继续播放"
+        "source_fallback_toast": "已从「{{original}}」切换到「{{platform}}」继续播放",
+        "source_switch_failed": "换源失败，已保留原线路",
+        "source_manual_hint": "已手动切换到「{{platform}}」，播放版本可能与原曲不同"
     },
     "lyric": {
         "search": "搜索歌词",
@@ -871,7 +873,13 @@
         "low": "低音质",
         "standard": "标准音质",
         "high": "高音质",
-        "super": "超高音质"
+        "super": "超高音质",
+        "route_manual": "手动指定：{{platform}}",
+        "source_title": "播放来源",
+        "source_auto": "自动（按音源顺序）",
+        "source_blocked": "本地歌曲或电台无法手动换源。",
+        "source_none": "当前没有可用的在线音源，请先在插件管理中启用音源。",
+        "source_cross_platform": "跨平台"
     },
     "toplist": {
         "title": "排行榜",

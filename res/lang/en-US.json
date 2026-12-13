@@ -137,7 +137,9 @@
         "play_all": "Play All",
         "start_timeout": "Audio source timed out. Playback stopped; retry or switch sources.",
         "source_fallback_hint": "The original source \"{{original}}\" is unavailable. Switched to \"{{platform}}\"; playback may differ from the original track.",
-        "source_fallback_toast": "\"{{original}}\" is unavailable. Switched to \"{{platform}}\"; playback may differ from the original track."
+        "source_fallback_toast": "\"{{original}}\" is unavailable. Switched to \"{{platform}}\"; playback may differ from the original track.",
+        "source_switch_failed": "Could not switch source; kept the current route",
+        "source_manual_hint": "Manually switched to \"{{platform}}\"; playback may differ from the original track."
     },
     "lyric": {
         "search": "Search Lyrics",
@@ -546,7 +548,13 @@
         "low": "Low",
         "standard": "Standard",
         "high": "High",
-        "super": "Super"
+        "super": "Super",
+        "route_manual": "Manual: {{platform}}",
+        "source_title": "Playback source",
+        "source_auto": "Auto (plugin order)",
+        "source_blocked": "Local songs and radio cannot switch source.",
+        "source_none": "No online source enabled. Enable one in Plugin Manager first.",
+        "source_cross_platform": "Cross-platform"
     },
     "toplist": {
         "title": "Top Charts",

@@ -440,6 +440,7 @@ function trackPlayer({
         '@infra/localMusic/renderer': {},
         '@infra/pluginManager/renderer': {
             getPluginByPlatform: () => original,
+            getPluginByHash: (hash) => [original, backup].find((p) => p.hash === hash),
             getSortedSupportedPlugin: () => [original, backup],
             getPluginMeta: () => ({}),
             callPluginMethod: async ({ method, hash }) => {
@@ -577,6 +578,144 @@ test('跨平台备用源按目标歌曲 ID 取流，来源显示改变但队列�
     assert.equal(values.get('playbackSource').platform, 'kg');
     assert.equal(values.get('playbackSource').fallback, true);
     assert.deepEqual(history, ['1']);
+});
+
+test('手动换源：同平台插件直接取流，按断点接播且不弹自动换源提示', async () => {
+    const { player, media, clock, values, trace } = trackPlayer({
+        provider: async ({ hash, musicItem }) => ({
+            url: `https://fixture.invalid/${hash}/${musicItem.id}`,
+            quality: 'high',
+        }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    media.emit('timeUpdate', { currentTime: 42, duration: 200 });
+
+    const switching = player.setPlaybackSource('backup');
+    await clock.advance(200);
+    assert.ok(trace.some(([type, seconds]) => type === 'seek' && seconds === 42));
+    assert.equal(
+        trace.some(([kind]) => kind === 'search'),
+        false,
+    );
+    media.go();
+    assert.equal(await switching, true);
+    assert.equal(values.get('playbackSource').pluginHash, 'backup');
+    assert.equal(values.get('playbackSource').manual, true);
+    assert.equal(values.get('playbackSource').fallback, false);
+    assert.equal(values.get('playerState'), 1);
+    assert.equal(
+        trace.some(
+            ([kind, key]) =>
+                kind === 'toast' &&
+                (key === 'playback.source_fallback_toast' ||
+                    key === 'playback.source_same_catalog_toast'),
+        ),
+        false,
+    );
+});
+
+test('手动换源：跨平台先匹配同名歌，再按目标歌曲 ID 取流', async () => {
+    const { player, media, clock, values, trace } = trackPlayer({
+        backupPlatform: 'kg',
+        provider: async ({ hash, musicItem }) => ({
+            url: `https://fixture.invalid/${hash}/${musicItem.id}`,
+            quality: 'standard',
+        }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    trace.length = 0;
+
+    const switching = player.setPlaybackSource('backup');
+    await clock.advance(200);
+    assert.deepEqual(
+        trace.filter(([kind]) => kind === 'resolve' || kind === 'search'),
+        [
+            ['search', 'backup'],
+            ['resolve', 'backup', 'target'],
+        ],
+    );
+    media.go();
+    assert.equal(await switching, true);
+    assert.equal(values.get('playbackSource').platform, 'kg');
+    assert.equal(values.get('playbackSource').manual, true);
+    assert.equal(
+        trace.some(([kind, key]) => kind === 'toast' && key === 'playback.source_fallback_toast'),
+        false,
+    );
+});
+
+test('手动换源失败时保留原线路，不打断正在播放的音频', async () => {
+    const { player, media, clock, values } = trackPlayer({
+        provider: async ({ hash, musicItem }) => {
+            if (hash === 'backup') throw new Error('network');
+            return { url: `https://fixture.invalid/${hash}/${musicItem.id}`, quality: 'high' };
+        },
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    const original = media.source;
+
+    const switching = player.setPlaybackSource('backup');
+    await clock.advance(9_000);
+    assert.equal(await switching, false);
+    assert.equal(media.source, original);
+    assert.equal(values.get('playerState'), 1);
+    assert.equal(values.get('playbackSource').pluginHash, 'primary');
+    assert.equal(values.get('playbackSource').manual, false);
+});
+
+test('手动换源选择自动后回到默认链路', async () => {
+    const { player, media, clock, values } = trackPlayer({
+        provider: async ({ hash, musicItem }) => ({
+            url: `https://fixture.invalid/${hash}/${musicItem.id}`,
+            quality: 'high',
+        }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+
+    const toBackup = player.setPlaybackSource('backup');
+    await clock.advance(200);
+    media.go();
+    await toBackup;
+    assert.equal(values.get('playbackSource').manual, true);
+
+    const backToAuto = player.setPlaybackSource(null);
+    await clock.advance(200);
+    media.go();
+    assert.equal(await backToAuto, true);
+    assert.equal(values.get('playbackSource').pluginHash, 'primary');
+    assert.equal(values.get('playbackSource').manual, false);
+});
+
+test('已在该插件的线路上时只记录选中态，不重复取流', async () => {
+    const { player, media, clock, trace } = trackPlayer({
+        provider: async ({ hash, musicItem }) => ({
+            url: `https://fixture.invalid/${hash}/${musicItem.id}`,
+            quality: 'high',
+        }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    trace.length = 0;
+
+    assert.equal(await player.setPlaybackSource('primary'), true);
+    assert.equal(
+        trace.some(([kind]) => kind === 'resolve'),
+        false,
+    );
 });
 
 test('暂停丢弃旧备源；新歌播放后旧取流结果也不能覆盖', async () => {

@@ -300,6 +300,37 @@
         gap: var(--space-1);
     }
 
+    // 手动换源候选可能很多，只让列表滚动；滚动不能加在气泡本体上，否则会裁掉底部箭头
+    &__source-list {
+        max-height: calc(var(--space-8) * 10);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    &__popover-divider {
+        height: 1px;
+        margin: var(--space-2) var(--space-3) var(--space-1);
+        background-color: var(--color-border-subtle);
+    }
+
+    &__source-title {
+        padding: 0 var(--space-3);
+        font-size: var(--text-caption-size);
+        font-weight: var(--font-weight-bold);
+        color: var(--color-text-disabled);
+    }
+
+    &__source-cross {
+        margin-left: auto;
+        padding: 0 var(--space-1);
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-badge);
+        font-size: var(--text-overline-size);
+        font-weight: var(--font-weight-medium);
+        color: var(--color-text-disabled);
+        white-space: nowrap;
+    }
+
     &__quality-scope {
         display: flex;
         gap: var(--space-1);

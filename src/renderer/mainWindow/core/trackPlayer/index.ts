@@ -108,6 +108,8 @@ interface TrackSource {
     provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
     hash?: string;
     alternate?: boolean;
+    /** 用户在播放栏手动指定的来源，区别于失败后的自动换源 */
+    manual?: boolean;
     requestedQuality?: IMusic.IQualityKey;
     prefetchedAddress?: boolean;
     streamSpec?: AudioStreamSpec | null;
@@ -692,6 +694,119 @@ class TrackPlayer {
                 store.set(playbackSourceAtom, null);
             }
             store.set(trackQualityOverrideAtom, quality);
+            return true;
+        } catch (error) {
+            if (!this.isPlaybackTaskActive(task, current)) return false;
+            if (error instanceof PlaybackStartError && error.kind === 'blocked') {
+                showToast(i18n.t('playback.autoplay_blocked'), { type: 'warn' });
+            }
+            if (replaced) {
+                const rolledBack =
+                    previous &&
+                    wasPlaying &&
+                    (await withinPlaybackWindow(task, Infinity, (stage) =>
+                        this.startTrackSource(
+                            previous,
+                            task.seekPosition ?? position,
+                            stage.signal,
+                        ),
+                    ).then(
+                        () => true,
+                        () => false,
+                    ));
+                if (!this.isPlaybackTaskActive(task, current)) return false;
+                if (rolledBack && previous) this.commitTrackSource(previous, current, task);
+                else if (previous) {
+                    this.loadTrackSource(previous, task.seekPosition ?? position);
+                    this.audioController.pause();
+                    store.set(playbackSourceAtom, null);
+                    store.set(playerStateAtom, PlayerState.Paused);
+                } else {
+                    this.audioController.clearSource();
+                    this.activeSource = null;
+                    store.set(playbackSourceAtom, null);
+                }
+            }
+            return false;
+        } finally {
+            if (this.playbackTask === task) {
+                this.playbackTask = null;
+                task.controller.abort();
+                store.set(
+                    playerStateAtom,
+                    this.audioController.playerState === PlayerState.None
+                        ? loadingState
+                        : this.audioController.playerState,
+                );
+            }
+        }
+    }
+
+    /**
+     * 手动换源：把当前歌曲切换到指定插件重新取流，`null` 表示恢复默认链路。
+     * 与自动换源的区别是用户主动选择，失败时回滚到原线路，不消耗备源队列。
+     */
+    async setPlaybackSource(pluginHash: string | null): Promise<boolean> {
+        const current = store.get(currentMusicAtom);
+        if (!current || isRadioMedia(current) || current.platform === LOCAL_PLUGIN_NAME)
+            return false;
+        if (this.playbackTask) return false;
+        const plugin = pluginHash ? pluginManager.getPluginByHash(pluginHash) : undefined;
+        if (
+            pluginHash &&
+            (!plugin ||
+                plugin.platform === LOCAL_PLUGIN_NAME ||
+                !plugin.supportedMethod.includes('getMediaSource'))
+        )
+            return false;
+
+        const previous = this.audioController.hasSource ? this.activeSource : null;
+        // 已经在该插件线路上时只记录选中态，不重复取流。
+        if (pluginHash && previous?.provider === 'plugin' && previous.hash === pluginHash) {
+            previous.manual = true;
+            if (this.announcedSource === previous)
+                this.markPlaybackSource(previous, current.platform, false);
+            return true;
+        }
+        const quality = this.getRequestedQuality();
+        const wasPlaying =
+            this.audioController.playerState === PlayerState.Playing ||
+            this.audioController.playerState === PlayerState.Buffering;
+        const loadingState = this.audioController.playerState;
+        this.cancelNextAddress();
+        const task = this.beginPlaybackTask();
+        task.watchingPreviousSource = wasPlaying && previous != null;
+        let position = store.get(progressAtom).currentTime;
+        let replaced = false;
+        store.set(playerStateAtom, PlayerState.Buffering);
+        try {
+            const source = await withinPlaybackWindow(
+                task,
+                TRACK_RESOLVE_BUDGET_MS,
+                async (stage) => {
+                    const music = await this.getPlayableMusicItem(current);
+                    if (!plugin) return this.resolveTrackSource(music, quality, stage);
+                    return this.resolveManualPluginSource(music, plugin, quality, stage);
+                },
+            );
+            if (!source || !this.isPlaybackTaskActive(task, current)) return false;
+            source.manual = pluginHash != null;
+            task.watchingPreviousSource = false;
+            position = task.seekPosition ?? store.get(progressAtom).currentTime;
+            replaced = true;
+            if (wasPlaying) {
+                await withinPlaybackWindow(
+                    { ...task, deadline: task.deadline - 1_500 },
+                    Infinity,
+                    (stage) => this.startTrackSource(source, position, stage.signal),
+                );
+                if (!this.isPlaybackTaskActive(task, current)) return false;
+                this.commitTrackSource(source, current, task);
+            } else {
+                // 暂停时只装载线路，不自动出声，恢复后沿用该线路。
+                this.loadTrackSource(source, position);
+                this.markPlaybackSource(source, current.platform, false);
+            }
             return true;
         } catch (error) {
             if (!this.isPlaybackTaskActive(task, current)) return false;
@@ -1498,6 +1613,35 @@ class TrackPlayer {
             });
     }
 
+    /** 手动换源取流：跨平台先按目标目录匹配同一首歌，匹配不到就放弃。 */
+    private async resolveManualPluginSource(
+        music: IMusic.IMusicItem,
+        plugin: IPlugin.IPluginDelegate,
+        quality: IMusic.IQualityKey,
+        window: PlaybackWindow,
+    ): Promise<TrackSource | null> {
+        const original = pluginManager.getPluginByPlatform(music.platform);
+        const sameCatalog = canReuseMusicId(music.platform, plugin, original);
+        let candidate = music;
+        if (!sameCatalog) {
+            const matched = await findMatchingMusicOnPlugin(
+                music,
+                plugin,
+                Math.min(SOURCE_MATCH_TIMEOUT_MS, playbackTimeLeft(window)),
+                (params) => pluginManager.callPluginMethod(params),
+                window.signal,
+            );
+            throwIfLxCancelled(window.signal);
+            if (!matched) return null;
+            candidate = matched;
+        }
+        return withinPlaybackWindow(window, SOURCE_RECOVERY_ATTEMPT_MS, (stage) =>
+            this.resolvePluginSource(candidate, quality, plugin.hash, stage, {
+                exactSource: true,
+            }),
+        );
+    }
+
     private async refreshTrackSource(
         source: TrackSource,
         window: PlaybackWindow,
@@ -1562,9 +1706,12 @@ class TrackPlayer {
             resolvedQuality: source.media.quality,
             provider: source.provider,
             alternate: source.alternate === true,
+            pluginHash: source.provider === 'plugin' ? source.hash : undefined,
+            manual: source.manual === true,
         });
         if (!announce) return;
-        if (fallback) {
+        // 手动换源是用户主动选择，不再弹「已自动切换」的提示。
+        if (fallback && !source.manual) {
             showToast(
                 i18n.t('playback.source_fallback_toast', {
                     original: originalPlatform,

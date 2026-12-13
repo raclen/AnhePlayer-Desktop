@@ -44,6 +44,10 @@ export interface IPlaybackSourceInfo {
     resolvedQuality?: IMusic.IQualityKey;
     provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
     alternate: boolean;
+    /** 实际提供音频的插件 hash（仅 plugin 线路，用于手动换源标记与选中态） */
+    pluginHash?: string;
+    /** 当前线路是用户手动选定的；自动换源接管后不再成立 */
+    manual?: boolean;
 }
 
 export const playbackSourceAtom: PrimitiveAtom<IPlaybackSourceInfo | null> =

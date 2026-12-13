@@ -66,6 +66,18 @@ export default function PlayerBar() {
     // 优先展示实际播放来源：自动换源后可能与歌曲原始平台不同
     const displayPlatform = playbackSource?.platform ?? currentMusic?.platform;
     const sourceFallback = playbackSource?.fallback ?? false;
+    // 手动换源的跨平台提示与自动换源区分开，避免误以为是失败兜底
+    const sourceTitle = sourceFallback
+        ? playbackSource?.manual
+            ? t('playback.source_manual_hint', {
+                  original: playbackSource?.originalPlatform,
+                  platform: displayPlatform,
+              })
+            : t('playback.source_fallback_hint', {
+                  original: playbackSource?.originalPlatform,
+                  platform: displayPlatform,
+              })
+        : undefined;
 
     const { Icon: RepeatIcon, tipKey: repeatTipKey } = REPEAT_MODE_MAP[repeatMode];
 
@@ -113,15 +125,7 @@ export default function PlayerBar() {
                                                     'l-player-bar__source-badge',
                                                     sourceFallback && 'is-fallback',
                                                 )}
-                                                title={
-                                                    sourceFallback
-                                                        ? t('playback.source_fallback_hint', {
-                                                              original:
-                                                                  playbackSource?.originalPlatform,
-                                                              platform: displayPlatform,
-                                                          })
-                                                        : undefined
-                                                }
+                                                title={sourceTitle}
                                             >
                                                 {sourceFallback && <Shuffle size={11} />}
                                                 {isLive ? t('radio.live') : displayPlatform}

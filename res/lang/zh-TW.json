@@ -137,7 +137,9 @@
         "play_all": "播放全部",
         "start_timeout": "音源載入逾時，已停止播放，請重試或更換音源",
         "source_fallback_hint": "原音源「{{original}}」無法使用，已自動切換到「{{platform}}」，播放內容可能與原曲不一致",
-        "source_fallback_toast": "「{{original}}」音源無法使用，已切換到「{{platform}}」，播放內容可能與原曲不一致"
+        "source_fallback_toast": "「{{original}}」音源無法使用，已切換到「{{platform}}」，播放內容可能與原曲不一致",
+        "source_switch_failed": "換源失敗，已保留原線路",
+        "source_manual_hint": "已手動切換到「{{platform}}」，播放內容可能與原曲不同"
     },
     "lyric": {
         "search": "搜尋歌詞",
@@ -546,7 +548,13 @@
         "low": "低音質",
         "standard": "標準音質",
         "high": "高音質",
-        "super": "超高音質"
+        "super": "超高音質",
+        "route_manual": "手動指定：{{platform}}",
+        "source_title": "播放來源",
+        "source_auto": "自動（按音源順序）",
+        "source_blocked": "本地歌曲或電台無法手動換源。",
+        "source_none": "目前沒有可用的線上音源，請先在插件管理中啟用音源。",
+        "source_cross_platform": "跨平台"
     },
     "toplist": {
         "title": "排行榜",

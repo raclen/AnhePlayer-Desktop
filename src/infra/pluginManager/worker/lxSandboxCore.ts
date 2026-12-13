@@ -877,12 +877,34 @@ function normalizeDurationSeconds(value: unknown): number | undefined {
     return n > 10000 ? Math.round(n / 1000) : Math.round(n);
 }
 
-function buildKuwoArtwork(path: unknown): string | undefined {
-    if (typeof path !== 'string' || !path) return undefined;
-    if (/^https?:\/\//i.test(path)) {
-        return path.replace(/^http:\/\//i, 'https://').replace('.kwcdn.kuwo.cn', '.kuwo.cn');
+function buildKuwoArtwork(path: unknown, directory = 'albumcover'): string | undefined {
+    if (typeof path !== 'string') return undefined;
+    const value = path.trim();
+    if (!value || /\s/.test(value)) return undefined;
+    if (/^(?:https?:)?\/\//i.test(value)) {
+        try {
+            const url = new URL(value.startsWith('//') ? `https:${value}` : value);
+            // kwcdn 别名的 HTTPS 证书可能不匹配，使用同一图片的正式 CDN 域名。
+            url.protocol = 'https:';
+            url.hostname = url.hostname.replace(/\.kwcdn\.kuwo\.cn$/i, '.kuwo.cn');
+            return url.href;
+        } catch {
+            return undefined;
+        }
     }
-    return `https://img4.kuwo.cn/star/albumcover/${path}`;
+    if (/^[a-z][\w+.-]*:/i.test(value)) return undefined;
+    const relative = value.replace(/^\/+/, '');
+    return relative.startsWith('star/')
+        ? `https://img4.kuwo.cn/${relative}`
+        : `https://img4.kuwo.cn/star/${directory}/${relative}`;
+}
+
+function firstKuwoArtwork(values: unknown[], directory = 'albumcover'): string | undefined {
+    for (const value of values) {
+        const artwork = buildKuwoArtwork(value, directory);
+        if (artwork) return artwork;
+    }
+    return undefined;
 }
 
 /** 酷我榜单走 AES-128-ECB，参数签名与响应解密必须保持成对实现。 */
@@ -1045,9 +1067,9 @@ function mapKuwoSongInfo(item: any, platform: string): IMusic.IMusicItem {
         title: firstCleanSearchText(item.SONGNAME, item.FSONGNAME, item.NAME, item.name),
         artist: firstCleanSearchText(item.ARTIST, item.FARTIST, item.artist),
         album: firstCleanSearchText(item.ALBUM, item.FALBUM, item.album),
-        artwork: buildKuwoArtwork(
-            item.web_albumpic_short ?? item.albumpic ?? item.pic ?? item.albumPic ?? item.artistPic,
-        ),
+        artwork:
+            firstKuwoArtwork([item.web_albumpic_short, item.albumpic, item.pic, item.albumPic]) ??
+            firstKuwoArtwork([item.artistPic, item.web_artistpic_short], 'starheads'),
         duration: normalizeDurationSeconds(item.DURATION ?? item.duration),
         raw: item,
         rid,
@@ -2718,6 +2740,35 @@ async function getNeteaseMusicInfo(
     return mapNeteaseSongInfo(detail, musicInfo.platform ?? '');
 }
 
+async function getKuwoMusicInfo(
+    musicInfo: Record<string, any>,
+): Promise<Partial<IMusic.IMusicItem> | null> {
+    const rid = firstCleanSearchText(
+        musicInfo.rid,
+        musicInfo.songmid,
+        musicInfo.DC_TARGETID,
+        musicInfo.MUSICRID,
+        musicInfo.id,
+    ).replace(/^MUSIC_/i, '');
+    if (!/^\d+$/.test(rid)) return null;
+
+    // 搜索的短封面字段可为空；直接按原 RID 取图片，不依赖歌词接口或同名搜索。
+    const resp = await axios.get('https://artistpicserver.kuwo.cn/pic.web', {
+        params: { type: 'rid_pic', pictype: 'url', content: 'list', size: 500, rid },
+        headers: KUWO_HEADERS,
+        timeout: 5000,
+        responseType: 'text',
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+        throw new LxRuntimeError({ code: 'http-status', status: resp.status });
+    }
+    // 该接口返回单个图片 URL；错误文本/HTML 不能当成相对图片路径使用。
+    const source = typeof resp.data === 'string' ? resp.data.trim() : '';
+    if (!/^(?:https?:)?\/\/[^\s<>"']+$/i.test(source)) return null;
+    const artwork = buildKuwoArtwork(source);
+    return artwork ? { artwork } : null;
+}
+
 async function getNeteaseLyric(
     musicInfo: Record<string, any>,
 ): Promise<ILyric.ILyricSource | null> {
@@ -2933,6 +2984,7 @@ const LX_LYRIC_GETTERS: Record<string, ILxLyricGetter> = {
 
 const LX_MUSIC_INFO_GETTERS: Record<string, ILxMusicInfoGetter> = {
     wy: getNeteaseMusicInfo,
+    kw: getKuwoMusicInfo,
 };
 
 const LX_MUSIC_SHEET_IMPORTERS: Record<string, ILxMusicSheetImporter> = {

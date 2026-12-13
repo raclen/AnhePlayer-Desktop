@@ -233,6 +233,37 @@ test('已关联的本机封面和原平台详情封面均可优先使用', async
     assert.deepEqual(writes, [null, 'https://kugou.com/detail.jpg']);
 });
 
+test('酷我原封面写入异常后仍按原 RID 补图，不更换歌曲或重复写文本', async () => {
+    const musicItem = { id: '5886682', platform: '酷我音乐', title: '海阔天空', artist: 'BEYOND' };
+    const before = JSON.stringify(musicItem);
+    const writes = [];
+    await helper()(
+        musicItem,
+        { ...payload, coverUrl: 'https://img4.kuwo.cn/broken.jpg' },
+        {
+            getPlugins: async () => [plugin('酷我音乐', 'kw')],
+            callPluginMethod: async ({ hash, method, args }) => {
+                assert.equal(hash, '酷我音乐');
+                assert.equal(method, 'getMusicInfo');
+                assert.deepEqual(args, [musicItem]);
+                return { artwork: 'https://img1.kuwo.cn/star/albumcover/500/good.jpg' };
+            },
+            writeMeta: async (args) => {
+                writes.push(args);
+                if (writes.length === 1) throw new Error('原标签写入失败');
+                return true;
+            },
+        },
+    );
+    assert.equal(writes.length, 2);
+    assert.equal(writes[0].lyrics, payload.lyrics);
+    assert.deepEqual(writes[1], {
+        filePath: payload.filePath,
+        coverUrl: 'https://img1.kuwo.cn/star/albumcover/500/good.jpg',
+    });
+    assert.equal(JSON.stringify(musicItem), before);
+});
+
 test('重复失效封面不重复请求，没有封面仍保存歌词和标签', async () => {
     const writes = [];
     await helper()(

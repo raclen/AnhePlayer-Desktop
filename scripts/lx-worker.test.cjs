@@ -1143,6 +1143,107 @@ test('酷我榜单与热门歌单走公开适配接口，wbd 响应可解密', a
     );
 });
 
+test('酷我搜索封面跳过空字段，规范化完整地址与艺人短图目录', async () => {
+    const worker = await bootWorker(`() => Promise.resolve('unused')`);
+    worker.invoke('kw-cover-search', 'search', ['海阔天空', 1, 'music']);
+    await flush();
+    const request = worker.requests().at(-1);
+    assert.ok(request.payload.url.startsWith('https://search.kuwo.cn/r.s'));
+    worker.respondTo(request, 200, {
+        TOTAL: 5,
+        abslist: [
+            { MUSICRID: 'MUSIC_5886682', web_albumpic_short: '', albumpic: '120/28/42/cover.jpg' },
+            {
+                MUSICRID: 'MUSIC_2',
+                web_albumpic_short: '  ',
+                pic: ' //img1.kwcdn.kuwo.cn/star/albumcover/500/a.jpg ',
+            },
+            { MUSICRID: 'MUSIC_3', albumPic: ' https://img2.kuwo.cn/star/albumcover/500/b.jpg ' },
+            { MUSICRID: 'MUSIC_4', pic: '/star/albumcover/500/c.jpg' },
+            { MUSICRID: 'MUSIC_5', web_albumpic_short: '', web_artistpic_short: '120/artist.jpg' },
+        ],
+    });
+    await flush();
+    const [reply] = worker.replies('kw-cover-search');
+    assert.equal(reply.type, 'call_success');
+    assert.deepEqual(
+        reply.result.data.map((item) => item.artwork),
+        [
+            'https://img4.kuwo.cn/star/albumcover/120/28/42/cover.jpg',
+            'https://img1.kuwo.cn/star/albumcover/500/a.jpg',
+            'https://img2.kuwo.cn/star/albumcover/500/b.jpg',
+            'https://img4.kuwo.cn/star/albumcover/500/c.jpg',
+            'https://img4.kuwo.cn/star/starheads/120/artist.jpg',
+        ],
+    );
+    assert.equal(reply.result.data[0].id, '5886682');
+});
+
+test('酷我注册详情能力并按原 RID 补查图片，不改写原歌曲信息', async () => {
+    const worker = await bootWorker(`() => Promise.resolve('unused')`);
+    assert.ok(worker.delegate.supportedMethod.includes('getMusicInfo'));
+    const song = {
+        id: '5886682',
+        platform: '测试',
+        title: '海阔天空',
+        artist: 'BEYOND',
+        raw: { MUSICRID: 'MUSIC_5886682' },
+    };
+    const before = JSON.stringify(song);
+    worker.invoke('kw-cover-detail', 'getMusicInfo', [song]);
+    await flush();
+    const request = worker.requests().at(-1);
+    const url = new URL(request.payload.url);
+    assert.equal(url.origin + url.pathname, 'https://artistpicserver.kuwo.cn/pic.web');
+    assert.equal(url.searchParams.get('rid'), '5886682');
+    assert.equal(url.searchParams.get('type'), 'rid_pic');
+    assert.equal(url.searchParams.get('size'), '500');
+    assert.equal(request.payload.responseType, 'text');
+    worker.respondTo(
+        request,
+        200,
+        ' \r\nhttp://img1.kwcdn.kuwo.cn/star/albumcover/500/28/42/1776247091.jpg\r\n',
+    );
+    await flush();
+    const [reply] = worker.replies('kw-cover-detail');
+    assert.equal(reply.type, 'call_success');
+    assert.equal(
+        reply.result.artwork,
+        'https://img1.kuwo.cn/star/albumcover/500/28/42/1776247091.jpg',
+    );
+    assert.equal(JSON.stringify(song), before);
+});
+
+test('酷我图片详情拒绝错误正文和非数字 RID，HTTP 错误仍交由下载兜底', async () => {
+    const worker = await bootWorker(`() => Promise.resolve('unused')`);
+    for (const [index, body] of [
+        '',
+        'not found',
+        '<html>https://img1.kuwo.cn/a.jpg</html>',
+        { url: 'https://img1.kuwo.cn/a.jpg' },
+        'data:image/png;base64,AAAA',
+    ].entries()) {
+        const id = `kw-invalid-cover-${index}`;
+        worker.invoke(id, 'getMusicInfo', [{ id: '5886682', platform: '测试' }]);
+        await flush();
+        worker.respondTo(worker.requests().at(-1), 200, body);
+        await flush();
+        const [reply] = worker.replies(id);
+        assert.equal(reply.type, 'call_success');
+        assert.equal(reply.result, null);
+    }
+    const count = worker.requests().length;
+    worker.invoke('kw-invalid-rid', 'getMusicInfo', [{ id: 'bad/rid', platform: '测试' }]);
+    await flush();
+    assert.equal(worker.requests().length, count);
+    assert.equal(worker.replies('kw-invalid-rid')[0].result, null);
+    worker.invoke('kw-cover-http-error', 'getMusicInfo', [{ id: '5886682', platform: '测试' }]);
+    await flush();
+    worker.respondTo(worker.requests().at(-1), 503, 'https://img1.kuwo.cn/a.jpg');
+    await flush();
+    assert.equal(worker.replies('kw-cover-http-error')[0].type, 'call_error');
+});
+
 test('酷我热门歌单详情跳过空的旧字段，保留歌曲信息和取流 ID', async () => {
     const worker = await bootWorker('() => null');
     worker.invoke('kw-sheet-detail', 'getMusicSheetInfo', [

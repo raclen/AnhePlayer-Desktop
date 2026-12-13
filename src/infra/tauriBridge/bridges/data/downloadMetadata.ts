@@ -48,7 +48,13 @@ export async function writeDownloadMetadataWithCoverFallback(
     if (originalCover) attempted.add(originalCover);
     throwIfLxCancelled(signal);
     // 先写歌词与文本；封面缺失不能导致已经取得的歌词、标签被跳过。
-    const originalWritten = await deps.writeMeta({ ...args, coverUrl: originalCover });
+    let originalWritten = false;
+    try {
+        originalWritten = await deps.writeMeta({ ...args, coverUrl: originalCover });
+    } catch {
+        // 原图片或文本标签写入失败也继续补封面；原生已保证失败不损坏原文件。
+        throwIfLxCancelled(signal);
+    }
     throwIfLxCancelled(signal);
     if (originalWritten === true) return;
 

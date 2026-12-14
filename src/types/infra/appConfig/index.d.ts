@@ -52,6 +52,10 @@ interface _IAppConfig {
     'playMusic.whenDeviceRemoved': 'pause' | 'play';
     /** 本地歌曲无封面时自动联网搜索匹配 */
     'playMusic.autoMatchCover': boolean;
+    /** 播放/暂停与切歌时音量淡入淡出 */
+    'playMusic.audioFadeEnabled': boolean;
+    /** 淡入淡出时长（毫秒） */
+    'playMusic.audioFadeDurationMs': number;
 
     /** 电台：默认全球电台，沿用配置值 international */
     'radio.mode': RadioMode;

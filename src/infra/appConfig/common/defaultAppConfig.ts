@@ -15,6 +15,8 @@ const defaultAppConfig: IAppConfig = {
     'playMusic.caseSensitiveInSearch': false,
     'playMusic.whenDeviceRemoved': 'play',
     'playMusic.autoMatchCover': true,
+    'playMusic.audioFadeEnabled': true,
+    'playMusic.audioFadeDurationMs': 500,
     'radio.mode': DEFAULT_RADIO_MODE,
     'radio.domesticRegion': '',
     'radio.bitrate': 'all',

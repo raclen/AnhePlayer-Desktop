@@ -32,6 +32,11 @@ export default function RecommendSheetsPage() {
         return availablePlugins[0]?.hash ?? '';
     }, [activeHash, availablePlugins]);
 
+    const currentPlugin = useMemo(
+        () => availablePlugins.find((p) => p.hash === currentHash),
+        [availablePlugins, currentHash],
+    );
+
     const tabItems = useMemo(
         () =>
             availablePlugins.map((p) => ({
@@ -63,7 +68,10 @@ export default function RecommendSheetsPage() {
                 <TabBar items={tabItems} activeKey={currentHash} onChange={handleTabChange} />
             </div>
 
-            <RecommendSheetsBody pluginHash={currentHash} />
+            <RecommendSheetsBody
+                pluginHash={currentHash}
+                platform={currentPlugin?.platform ?? ''}
+            />
         </div>
     );
 }

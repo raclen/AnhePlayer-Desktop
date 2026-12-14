@@ -17,6 +17,12 @@ import { PlaybackStartError, type PlaybackMediaIssue } from './playbackRecovery'
 import type { IResolvedMediaSource } from './types';
 import { probeAudioStreamSpec, type AudioStreamSpec } from './streamSpec';
 import {
+    AUDIO_FADE_DEFAULT_DURATION_MS,
+    AUDIO_FADE_DEFAULT_ENABLED,
+    AudioFadeEnvelope,
+    skipFadeOutDurationMs,
+} from './audioFade';
+import {
     logPlayback,
     playbackSessionId,
     summarizeSource,
@@ -63,6 +69,8 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     destroy(): void;
 
     setVolume(volume: number): void;
+    setFadeConfig(enabled: boolean, durationMs: number): void;
+    fadeOutForSkip(signal?: AbortSignal): Promise<void>;
     setSpeed(speed: number): void;
     setSinkId(deviceId: string): Promise<void>;
 
@@ -97,6 +105,10 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private diagnosticSource: ReturnType<typeof summarizeSource> | null = null;
     private readonly START_PROGRESS_TIMEOUT = 2_000;
     private readonly STALL_TIMEOUT = 12_000;
+    private fade: AudioFadeEnvelope;
+    private pendingFadeIn: boolean;
+    private fadingOutForPause = false;
+    private skipFadeCancel: (() => void) | null = null;
 
     get playerState(): PlayerState {
         return this._playerState;
@@ -116,6 +128,16 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.audio = new Audio();
         this.audio.preload = 'auto';
         this.audio.controls = false;
+        this.fade = new AudioFadeEnvelope(
+            (effective) => {
+                this.audio.volume = effective;
+            },
+            {
+                enabled: AUDIO_FADE_DEFAULT_ENABLED,
+                durationMs: AUDIO_FADE_DEFAULT_DURATION_MS,
+            },
+        );
+        this.pendingFadeIn = this.fade.enabled;
         this.bindEvents();
     }
 
@@ -315,12 +337,38 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     pause(): void {
         this.logAudio('pause-request');
+        this.cancelSkipFade();
         this.playRequestId++;
         this.playRequested = false;
         this.stopProgressWatch();
-        this.audio.pause();
+
+        if (this.fadingOutForPause) return;
+
+        const canFadeOut =
+            this.fade.enabled && !this.audio.paused && this.observedPlaying && this.hasSource;
+
         this.setPlayerState(PlayerState.Paused);
         this.setMediaSessionState('paused');
+
+        if (canFadeOut) {
+            this.pendingFadeIn = false;
+            this.fadingOutForPause = true;
+            const sourceId = this._sourceId;
+            this.fade.startFadeOut(this.fade.durationMs, () => {
+                if (!this.fadingOutForPause || this._sourceId !== sourceId) return;
+                this.fadingOutForPause = false;
+                this.pendingFadeIn = this.fade.enabled;
+                this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
+                this.audio.pause();
+            });
+            return;
+        }
+
+        this.fadingOutForPause = false;
+        this.fade.cancelFade();
+        this.pendingFadeIn = this.fade.enabled;
+        this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
+        this.audio.pause();
     }
 
     async readStreamSpec(signal: AbortSignal): Promise<AudioStreamSpec | null> {
@@ -340,7 +388,68 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     setVolume(volume: number): void {
-        this.audio.volume = Math.max(0, Math.min(1, volume));
+        const clamped = Math.max(0, Math.min(1, volume));
+        this.fade.setBaseVolume(clamped);
+        this.emit('volumeChange', clamped);
+    }
+
+    setFadeConfig(enabled: boolean, durationMs: number): void {
+        this.fade.updateConfig(enabled, durationMs);
+        if (!enabled) {
+            this.cancelSkipFade();
+            if (this.fadingOutForPause) {
+                this.fadingOutForPause = false;
+                this.audio.pause();
+            }
+            this.pendingFadeIn = false;
+            this.fade.setMultiplier(1);
+            return;
+        }
+        if (this.audio.paused && !this.fadingOutForPause) {
+            this.pendingFadeIn = true;
+            this.fade.setMultiplier(0);
+        }
+    }
+
+    fadeOutForSkip(signal?: AbortSignal): Promise<void> {
+        if (
+            signal?.aborted ||
+            !this.fade.enabled ||
+            this.audio.paused ||
+            !this.hasSource ||
+            this._playerState !== PlayerState.Playing
+        ) {
+            return Promise.resolve();
+        }
+        this.cancelSkipFade();
+        this.fadingOutForPause = false;
+        this.playRequestId++;
+        this.playRequested = false;
+        this.stopProgressWatch();
+
+        const skipOutMs = skipFadeOutDurationMs(this.fade.durationMs);
+        const sourceId = this._sourceId;
+        return new Promise<void>((resolve) => {
+            let settled = false;
+            const cleanup = () => {
+                if (settled) return;
+                settled = true;
+                signal?.removeEventListener('abort', onAbort);
+                if (this.skipFadeCancel === onAbort) {
+                    this.skipFadeCancel = null;
+                }
+                this.fade.cancelFade();
+                if (this._sourceId === sourceId) {
+                    this.pendingFadeIn = this.fade.enabled;
+                    this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
+                }
+                resolve();
+            };
+            const onAbort = () => cleanup();
+            this.skipFadeCancel = onAbort;
+            signal?.addEventListener('abort', onAbort, { once: true });
+            this.fade.startFadeOut(skipOutMs, cleanup);
+        });
     }
 
     setSpeed(speed: number): void {
@@ -355,6 +464,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     clearSource(): void {
         const hadMedia = this.audio.hasAttribute('src');
+        this.cancelSkipFade();
+        this.fadingOutForPause = false;
+        this.fade.cancelFade();
+        this.pendingFadeIn = this.fade.enabled;
+        this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
         this._sourceId++;
         this.playRequestId++;
         this.playRequested = false;
@@ -398,17 +512,40 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         if (isWindowsHost() && navigator.mediaSession) navigator.mediaSession.playbackState = state;
     }
 
+    private cancelSkipFade(): void {
+        this.skipFadeCancel?.();
+        this.skipFadeCancel = null;
+    }
+
     // ─── Private Methods ───
 
     private play(): void {
         this.logAudio('play-request');
         if (this.sourceFailed) return;
+        this.cancelSkipFade();
+        if (this.fadingOutForPause && !this.audio.paused && this.hasSource) {
+            this.fadingOutForPause = false;
+            this.fade.cancelFade();
+            this.playRequestId++;
+            this.playRequested = true;
+            this.observedPlaying = true;
+            this.confirmedProgress = false;
+            this.pendingFadeIn = false;
+            this.startProgressWatch();
+            this.fade.startFadeIn(true);
+            this.emit('started');
+            return;
+        }
+        this.fadingOutForPause = false;
         if (!this.playRequested) {
             this.playRequestId++;
             this.playRequested = true;
             this.observedPlaying = false;
             this.confirmedProgress = false;
             this.startProgressWatch();
+        }
+        if (this.fade.enabled && this.pendingFadeIn) {
+            this.fade.setMultiplier(0);
         }
         if (this.audio.paused || this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
             this.setPlayerState(PlayerState.Buffering);
@@ -440,11 +577,24 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             if (!this.playRequested || this.sourceFailed || this.audio.paused) return;
             if (!this.observedPlaying) this.markPlaybackProgress();
             this.observedPlaying = true;
+            if (this.fade.enabled && this.pendingFadeIn) {
+                this.pendingFadeIn = false;
+                this.fade.startFadeIn(true);
+            } else if (!this.fade.enabled) {
+                this.fade.setMultiplier(1);
+            }
             if (this.confirmedProgress) this.setPlayingState();
             this.emit('started');
         };
 
         this.audio.onpause = () => {
+            if (this.fadingOutForPause && this.audio.paused) {
+                this.fadingOutForPause = false;
+                this.fade.cancelFade();
+                this.pendingFadeIn = this.fade.enabled;
+                this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
+                return;
+            }
             if (
                 !this.playRequested ||
                 !this.observedPlaying ||
@@ -453,6 +603,9 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 this.audio.ended
             )
                 return;
+            this.fade.cancelFade();
+            this.pendingFadeIn = this.fade.enabled;
+            this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
             this.playRequestId++;
             this.playRequested = false;
             this.stopProgressWatch();
@@ -493,6 +646,13 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
 
         this.audio.onended = () => {
+            if (this.fadingOutForPause) {
+                this.fadingOutForPause = false;
+                this.fade.cancelFade();
+                this.pendingFadeIn = this.fade.enabled;
+                this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
+                return;
+            }
             if (
                 this.sourceFailed ||
                 !this.playRequested ||
@@ -528,7 +688,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
 
         this.audio.onvolumechange = () => {
-            this.emit('volumeChange', this.audio.volume);
+            // 音量变化统一由 setVolume 基于 baseVolume 派发，避免淡入淡出渐变覆盖保存音量。
         };
 
         this.audio.onratechange = () => {
@@ -649,6 +809,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             LogLevel.Error,
         );
         this.sourceFailed = true;
+        this.cancelSkipFade();
+        this.fadingOutForPause = false;
+        this.fade.cancelFade();
+        this.pendingFadeIn = this.fade.enabled;
+        this.fade.setMultiplier(this.fade.enabled ? 0 : 1);
         this.playRequested = false;
         this.stopProgressWatch();
         this.audio.pause();

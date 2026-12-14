@@ -61,6 +61,7 @@ import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import i18n from '@infra/i18n/renderer';
 import LyricParser from '@common/lyricParser';
 import { type IAudioController, createAudioController } from './audioController';
+import { AUDIO_FADE_DEFAULT_DURATION_MS, AUDIO_FADE_DEFAULT_ENABLED } from './audioFade';
 import {
     PLAYBACK_BUDGET_MS,
     PlaybackStartError,
@@ -381,6 +382,11 @@ class TrackPlayer {
 
         this.audioController.setVolume(volume);
         this.audioController.setSpeed(speed);
+        this.audioController.setFadeConfig?.(
+            appConfig.getConfigByKey('playMusic.audioFadeEnabled') ?? AUDIO_FADE_DEFAULT_ENABLED,
+            appConfig.getConfigByKey('playMusic.audioFadeDurationMs') ??
+                AUDIO_FADE_DEFAULT_DURATION_MS,
+        );
 
         // 3. 恢复播放队列（异步 IPC）
         await this.playQueue.setup();
@@ -442,6 +448,14 @@ class TrackPlayer {
                     .catch(() => {});
                 this.syncDeviceChangeListener();
             }
+            if ('playMusic.audioFadeEnabled' in patch || 'playMusic.audioFadeDurationMs' in patch) {
+                this.audioController.setFadeConfig?.(
+                    appConfig.getConfigByKey('playMusic.audioFadeEnabled') ??
+                        AUDIO_FADE_DEFAULT_ENABLED,
+                    appConfig.getConfigByKey('playMusic.audioFadeDurationMs') ??
+                        AUDIO_FADE_DEFAULT_DURATION_MS,
+                );
+            }
         });
         store.sub(musicQueueAtom, () => this.cancelNextAddress());
 
@@ -488,12 +502,20 @@ class TrackPlayer {
             this.announcedSource = null;
             store.set(currentMusicAtom, targetSlim);
         }
+        if (!same || restart) this.resetProgress();
+        if (
+            !same &&
+            this.audioController.playerState === PlayerState.Playing &&
+            typeof this.audioController.fadeOutForSkip === 'function'
+        ) {
+            await this.audioController.fadeOutForSkip(task.signal);
+            if (!this.isPlaybackTaskActive(task, targetSlim)) return;
+        }
         if (!reuse) {
             this.activeSource = null;
             this.audioController.prepareTrack(targetSlim);
             store.set(playbackSourceAtom, null);
         }
-        if (!same || restart) this.resetProgress();
         await this.playTrack(task, targetSlim, { reuse, resumeAt, restart, prefetched });
     }
 

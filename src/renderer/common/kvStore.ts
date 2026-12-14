@@ -29,6 +29,7 @@ export interface ISyncKVSchema {
     'player.showLyricTranslation': boolean;
     'player.viewStyle': PlayerViewStyle;
     'search.history': string[];
+    'recommendSheets.tagHistory': Record<string, IMedia.IUnique[]>;
     /** 用户选择跳过的软件更新版本号 */
     'update.skipVersion': string;
     /** 旧版数据迁移是否已完成（无论用户选择迁移或跳过，均标记为 true） */

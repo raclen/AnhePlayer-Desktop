@@ -11,6 +11,12 @@ import { DOMESTIC_RADIO_REGIONS, normalizeDomesticRegion } from '@infra/radio/do
 import type { IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
 import { formatCountryName, formatLanguageName } from '../../RadioPage/utils/geoLanguageMap';
 import type { IAudioOutputDevice } from '@appTypes/infra/appConfig';
+import {
+    AUDIO_FADE_DEFAULT_DURATION_MS,
+    AUDIO_FADE_DEFAULT_ENABLED,
+    AUDIO_FADE_DURATION_OPTIONS_MS,
+    sanitizeFadeDurationMs,
+} from '@renderer/mainWindow/core/trackPlayer/audioFade';
 
 /**
  * 播放设置
@@ -31,6 +37,14 @@ export function PlaybackSection() {
     const [whenDeviceRemoved, setWhenDeviceRemoved] = useConfigValue('playMusic.whenDeviceRemoved');
     const [caseSensitive, setCaseSensitive] = useConfigValue('playMusic.caseSensitiveInSearch');
     const [autoMatchCover, setAutoMatchCover] = useConfigValue('playMusic.autoMatchCover');
+    const [audioFadeEnabled, setAudioFadeEnabled] = useConfigValue('playMusic.audioFadeEnabled');
+    const [audioFadeDurationMs, setAudioFadeDurationMs] = useConfigValue(
+        'playMusic.audioFadeDurationMs',
+    );
+    const fadeEnabled = audioFadeEnabled ?? AUDIO_FADE_DEFAULT_ENABLED;
+    const fadeDurationMs = sanitizeFadeDurationMs(
+        audioFadeDurationMs ?? AUDIO_FADE_DEFAULT_DURATION_MS,
+    );
 
     // 电台偏好配置
     const [modeConfig, setRadioMode] = useConfigValue('radio.mode');
@@ -160,6 +174,15 @@ export function PlaybackSection() {
         [outputDevices, setAudioOutputDevice],
     );
 
+    const audioFadeDurationOptions = useMemo(
+        () =>
+            AUDIO_FADE_DURATION_OPTIONS_MS.map((ms) => ({
+                value: String(ms),
+                label: t('settings.playback.audio_fade_duration_ms', { count: ms }),
+            })),
+        [t],
+    );
+
     const deviceOptions = useMemo(
         () => [
             { value: 'default', label: t('settings.playback.system_default') },
@@ -284,6 +307,25 @@ export function PlaybackSection() {
                     description={t('settings.playback.auto_match_cover_desc')}
                     control={
                         <Toggle checked={autoMatchCover ?? true} onChange={setAutoMatchCover} />
+                    }
+                />
+                <SettingRow
+                    label={t('settings.playback.audio_fade_label')}
+                    description={t('settings.playback.audio_fade_desc')}
+                    control={<Toggle checked={fadeEnabled} onChange={setAudioFadeEnabled} />}
+                />
+                <SettingRow
+                    label={t('settings.playback.audio_fade_duration_label')}
+                    description={t('settings.playback.audio_fade_duration_desc')}
+                    control={
+                        <Select
+                            value={String(fadeDurationMs)}
+                            disabled={!fadeEnabled}
+                            onChange={(val) =>
+                                setAudioFadeDurationMs(sanitizeFadeDurationMs(Number(val)))
+                            }
+                            options={audioFadeDurationOptions}
+                        />
                     }
                 />
             </SettingsCard>

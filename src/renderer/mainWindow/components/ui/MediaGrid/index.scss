@@ -16,6 +16,10 @@
     gap: var(--space-6); // 24px
 }
 
+.media-grid__item {
+    min-width: 0;
+}
+
 .media-grid__sentinel {
     height: 1px;
     pointer-events: none;
@@ -24,6 +28,9 @@
 // ── 卡片 ──
 
 .media-card {
+    min-width: 0;
+    height: 100%;
+    box-sizing: border-box;
     padding: var(--space-3); // 12px
     border-radius: var(--radius-card);
     cursor: pointer;
@@ -98,6 +105,7 @@
 }
 
 .media-card__title {
+    height: calc(var(--text-label-size) * var(--text-label-leading));
     font-size: var(--text-label-size); // 13px
     font-weight: var(--font-weight-semibold);
     color: var(--color-text-primary);
@@ -108,6 +116,7 @@
 }
 
 .media-card__subtitle {
+    height: calc(var(--text-caption-size) * var(--text-caption-leading));
     margin-top: var(--space-0-5); // 2px
     font-size: var(--text-caption-size); // 12px
     color: var(--color-text-secondary);

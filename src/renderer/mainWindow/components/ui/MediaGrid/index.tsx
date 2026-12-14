@@ -2,18 +2,22 @@ import React, {
     useRef,
     useCallback,
     useEffect,
+    useState,
     type MouseEvent as ReactMouseEvent,
     type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Play } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { VirtuosoGrid } from 'react-virtuoso';
 import { cn } from '@common/cn';
 import { RequestStatus } from '@common/constant';
 import { Artwork } from '../Artwork';
 import { ListFooter } from '../ListFooter';
 import { StatusPlaceholder } from '../StatusPlaceholder';
 import './index.scss';
+
+const SCROLL_CONTAINER_SELECTOR = '.l-app-shell__content';
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -92,6 +96,12 @@ export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
 }: MediaGridProps<T>) {
     const { t } = useTranslation();
     const sentinelRef = useRef<HTMLDivElement>(null);
+    const [scrollParent, setScrollParent] = useState<HTMLElement>();
+    const bindGridRoot = useCallback((element: HTMLDivElement | null) => {
+        if (element) {
+            setScrollParent(element.closest<HTMLElement>(SCROLL_CONTAINER_SELECTOR) ?? undefined);
+        }
+    }, []);
 
     useEffect(() => {
         if (!enableLoadMore || !onLoadMore) return;
@@ -104,12 +114,12 @@ export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
                     onLoadMore();
                 }
             },
-            { rootMargin: '200px' },
+            { root: scrollParent ?? null, rootMargin: '200px' },
         );
 
         observer.observe(sentinel);
         return () => observer.disconnect();
-    }, [enableLoadMore, onLoadMore, loadMoreStatus]);
+    }, [enableLoadMore, onLoadMore, loadMoreStatus, scrollParent, data.length]);
 
     if (data.length === 0) {
         if (requestStatus === RequestStatus.Pending) {
@@ -141,11 +151,17 @@ export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
     }
 
     return (
-        <div className={cn('media-grid', className)}>
-            <div className="media-grid__grid">
-                {data.map((item) => (
+        <div ref={bindGridRoot} className={cn('media-grid', className)}>
+            <VirtuosoGrid
+                data={data}
+                customScrollParent={scrollParent}
+                useWindowScroll={!scrollParent}
+                listClassName="media-grid__grid"
+                itemClassName="media-grid__item"
+                increaseViewportBy={200}
+                computeItemKey={(_, item) => `${item.platform ?? ''}\0${item.id}`}
+                itemContent={(_, item) => (
                     <MediaCard
-                        key={`${item.platform ?? ''}\0${item.id}`}
                         item={item}
                         subtitle={getSubtitle?.(item) ?? item.artist}
                         playLabel={t('playback.play_item', { title: item.title })}
@@ -154,8 +170,8 @@ export function MediaGrid<T extends IMediaGridItem = IMusic.IMusicSheetItem>({
                         onPlayClick={onPlayClick}
                         placeholderIcon={placeholderIcon}
                     />
-                ))}
-            </div>
+                )}
+            />
 
             {enableLoadMore && <div ref={sentinelRef} className="media-grid__sentinel" />}
             {enableLoadMore && (
@@ -238,11 +254,10 @@ function MediaCardInner<T extends IMediaGridItem>({
                 <div className="media-card__title" title={item.title}>
                     {item.title}
                 </div>
-                {subtitle && (
-                    <div className="media-card__subtitle" title={subtitle}>
-                        {subtitle}
-                    </div>
-                )}
+                {/* 虚拟网格按首张卡片测量行高，缺少副标题时也必须保留等高空槽。 */}
+                <div className="media-card__subtitle" title={subtitle}>
+                    {subtitle}
+                </div>
             </div>
         </div>
     );

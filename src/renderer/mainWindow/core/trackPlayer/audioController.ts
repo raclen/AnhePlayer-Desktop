@@ -6,10 +6,10 @@
  * 未来扩展：MpvAudioController 等
  */
 import EventEmitter from 'eventemitter3';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import { PlayerState, ErrorReason, LogLevel } from '@common/constant';
-import { chooseHlsPlayback } from '@common/hlsPlayback';
+import { loadHlsPlayback } from '@common/hlsPlayback';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import { isWindowsHost } from '@infra/tauriBridge/bridges/data/pathUtils';
 import { LxRuntimeError } from '@infra/pluginManager/common/lxRuntime';
@@ -159,30 +159,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
         // HLS 支持
         if (this.isHls(source)) {
-            const route = chooseHlsPlayback(this.audio, Hls.isSupported(), !!headers);
-            if (route === 'mse') {
-                this.initHls(() => {
-                    if (this._sourceId !== sourceId || !this.playRequested) return;
-                    this.playAudio();
-                });
-                if (headers) {
-                    // HLS 请求由 hls.js 直连；相对分片必须保持原始清单 URL 作为解析基址。
-                    this.hls!.config.xhrSetup = (xhr: XMLHttpRequest) => {
-                        for (const [key, value] of Object.entries(headers)) {
-                            xhr.setRequestHeader(key, value);
-                        }
-                    };
-                }
-                this.logAudio('source-route', { route: 'hls', hasHeaders: !!headers });
-                this.hls!.loadSource(url);
-            } else if (route === 'native') {
-                // 保留原清单 URL，避免分片相对路径解析到本地转发服务。
-                this.logAudio('source-route', { route: 'hls-native' });
-                this.audio.src = url;
-            } else {
-                this.sourceFailed = true;
-                throw new PlaybackStartError('media', { kind: 'unsupported-resource' });
-            }
+            void this.startHlsSource(sourceId, url, headers).catch(() => {
+                if (this._sourceId !== sourceId) return;
+                this.destroyHls();
+                this.failPlayback(ErrorReason.EmptyResource, { kind: 'unsupported-resource' });
+            });
             return;
         }
 
@@ -723,17 +704,40 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     // ─── HLS ───
 
-    private initHls(onReady?: () => void): void {
-        this.destroyHls();
-        this.hls = new Hls();
-        this.hls.attachMedia(this.audio);
-
-        if (onReady) {
-            this.hls.once(Hls.Events.MANIFEST_PARSED, onReady);
+    private async startHlsSource(
+        sourceId: number,
+        url: string,
+        headers: Record<string, string> | null,
+    ): Promise<void> {
+        const Hls = await loadHlsPlayback(this.audio, !!headers);
+        // 模块加载期间可能已切歌，过期请求不能再操作共用的音频元素。
+        if (this._sourceId !== sourceId) return;
+        if (Hls === 'unsupported') {
+            this.failPlayback(ErrorReason.EmptyResource, { kind: 'unsupported-resource' });
+            return;
+        }
+        if (Hls === 'native') {
+            this.logAudio('source-route', { route: 'hls-native' });
+            this.audio.src = url;
+            if (this.playRequested) this.playAudio();
+            return;
         }
 
-        const sourceId = this._sourceId;
-        this.hls.on(Hls.Events.ERROR, (_event: any, data: any) => {
+        // 清单与分片都需要音源指定的请求头，并保留原始 URL 作为相对路径解析基址。
+        this.hls = new Hls(
+            headers
+                ? {
+                      xhrSetup(xhr) {
+                          for (const [key, value] of Object.entries(headers))
+                              xhr.setRequestHeader(key, value);
+                      },
+                  }
+                : {},
+        );
+        this.hls.once(Hls.Events.MANIFEST_PARSED, () => {
+            if (this._sourceId === sourceId && this.playRequested) this.playAudio();
+        });
+        this.hls.on(Hls.Events.ERROR, (_event, data) => {
             if (this._sourceId === sourceId) {
                 this.logAudio('hls-error', { error: summarizePlaybackError(data) }, LogLevel.Warn);
             }
@@ -748,6 +752,9 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 });
             }
         });
+        this.logAudio('source-route', { route: 'hls', hasHeaders: !!headers });
+        this.hls.attachMedia(this.audio);
+        this.hls.loadSource(url);
     }
 
     private destroyHls(): void {

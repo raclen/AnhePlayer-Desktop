@@ -1,8 +1,8 @@
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { atom, getDefaultStore, useAtomValue } from 'jotai';
 import { nanoid } from 'nanoid';
 import { LogLevel, PlayerState } from '@common/constant';
-import { chooseHlsPlayback } from '@common/hlsPlayback';
+import { loadHlsPlayback } from '@common/hlsPlayback';
 import { canUseMp3Mse, isMp3RadioStream } from '@common/mp3Stream';
 import {
     DOMESTIC_RADIO_PLATFORM,
@@ -326,8 +326,6 @@ class RadioAudioPlayer {
             rejectReady = reject;
         });
         const began = performance.now();
-        // 所有远程 HLS 都经 forwarder 的 publicOnly 校验，避免国际电台清单/分片被 CORS 拦截。
-        const proxiedHls = stream.isHls;
         const useMp3Mse =
             !stream.isHls &&
             isMp3RadioStream(stream.url, stream.isHls, session.station.radioBrowser.codec) &&
@@ -478,53 +476,53 @@ class RadioAudioPlayer {
             audio.load();
             startHtmlAudio();
         };
-        try {
-            const hlsRoute = stream.isHls ? chooseHlsPlayback(audio, Hls.isSupported()) : null;
-            if (hlsRoute && hlsRoute !== 'unsupported') {
-                try {
-                    stopObservingTitle = observeHlsRadioTitle(audio, acceptTitle);
-                } catch {
-                    // 不能监听元数据轨时仍正常起播。
-                }
+        const startHlsLine = async () => {
+            const Hls = await loadHlsPlayback(audio);
+            // 候选线路在 onplaying 后才会成为活动线路，加载期间只检查会话和线路是否仍有效。
+            if (!isCurrent()) return;
+            if (Hls === 'unsupported') return failedLine('unreadable');
+            try {
+                stopObservingTitle = observeHlsRadioTitle(audio, acceptTitle);
+            } catch {
+                // 不能监听元数据轨时仍正常起播。
             }
-            if (hlsRoute === 'unsupported') {
-                failedLine('unreadable');
-            } else if (hlsRoute === 'mse') {
-                if (proxiedHls && !requestForwarder.isReady()) {
-                    failedLine('unreadable');
-                    return attempt;
-                }
-                hls = new Hls({
-                    enableWorker: true,
-                    // 电台是直播，靠近直播边缘起播，避免默认 3 个分片带来过长等待。
-                    liveSyncDurationCount: 2,
-                    ...(proxiedHls && {
-                        loader: createForwardedHlsLoader(Hls.DefaultConfig.loader, (url) =>
-                            requestForwarder.isReady()
-                                ? requestForwarder.buildProxyUrl(url, undefined, true)
-                                : null,
-                        ),
-                    }),
-                });
-                hls.once(Hls.Events.MANIFEST_PARSED, startAudio);
-                hls.on(Hls.Events.ERROR, (_event, data) => {
-                    if (!data.fatal) return;
-                    const status = data.response?.code;
-                    const reason =
-                        status === 404 || status === 410
-                            ? 'unavailable'
-                            : data.details.toLowerCase().endsWith('timeout') || status === 504
-                              ? 'timeout'
-                              : data.type === Hls.ErrorTypes.NETWORK_ERROR && status
-                                ? 'network'
-                                : 'unreadable';
-                    failedLine(reason, status);
-                });
-                hls.attachMedia(audio);
-                hls.loadSource(stream.url);
-            } else if (hlsRoute === 'native') {
+            if (Hls === 'native') {
                 audio.src = stream.url;
                 startAudio();
+                return;
+            }
+            // hls.js 的清单和分片都经 forwarder 的 publicOnly 校验。
+            if (!requestForwarder.isReady()) return failedLine('unreadable');
+            hls = new Hls({
+                enableWorker: true,
+                // 电台是直播，靠近直播边缘起播，避免默认 3 个分片带来过长等待。
+                liveSyncDurationCount: 2,
+                loader: createForwardedHlsLoader(Hls.DefaultConfig.loader, (url) =>
+                    requestForwarder.isReady()
+                        ? requestForwarder.buildProxyUrl(url, undefined, true)
+                        : null,
+                ),
+            });
+            hls.once(Hls.Events.MANIFEST_PARSED, startAudio);
+            hls.on(Hls.Events.ERROR, (_event, data) => {
+                if (!data.fatal) return;
+                const status = data.response?.code;
+                const reason =
+                    status === 404 || status === 410
+                        ? 'unavailable'
+                        : data.details.toLowerCase().endsWith('timeout') || status === 504
+                          ? 'timeout'
+                          : data.type === Hls.ErrorTypes.NETWORK_ERROR && status
+                            ? 'network'
+                            : 'unreadable';
+                failedLine(reason, status);
+            });
+            hls.attachMedia(audio);
+            hls.loadSource(stream.url);
+        };
+        try {
+            if (stream.isHls) {
+                void startHlsLine().catch(() => failedLine('unreadable'));
             } else if (useMp3Mse) {
                 if (!requestForwarder.isReady()) {
                     failedLine('unreadable');

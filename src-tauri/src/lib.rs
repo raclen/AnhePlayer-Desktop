@@ -20,6 +20,8 @@ use commands::{
     webdav::*,
     wma::*,
 };
+#[cfg(target_os = "macos")]
+use tauri::RunEvent;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -38,12 +40,96 @@ fn read_close_behavior() -> String {
 /// 显示并聚焦主窗口；同时恢复任务栏按钮（关闭到托盘时曾被隐藏）
 /// 注意：命名需避开 `system_util::show_main_window` 命令，否则会遮蔽同名命令
 fn restore_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(mini) = app.get_webview_window("minimode") {
+        // 显式恢复主窗口时退出迷你模式，不能让两个播放器窗口同时显示。
+        let _ = mini.hide();
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_skip_taskbar(false);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn restore_macos_window(app: &AppHandle) {
+    if let Some(mini) = app.get_webview_window("minimode") {
+        if mini.is_visible().unwrap_or(false) {
+            // Dock 只唤回当前播放器窗口，不把迷你模式意外切回主窗口。
+            let _ = mini.unminimize();
+            let _ = mini.show();
+            let _ = mini.set_focus();
+            return;
+        }
+    }
+    restore_main_window(app);
+}
+
+#[cfg(target_os = "macos")]
+struct MacosMenuState {
+    fullscreen_item: PredefinedMenuItem<tauri::Wry>,
+    last_fullscreen: std::sync::atomic::AtomicBool,
+}
+
+/// 保留 AppKit 标准 selector，确保 Cmd+C/V/A/Z 等原生编辑快捷键继续可用。
+#[cfg(target_os = "macos")]
+fn build_macos_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::Submenu;
+
+    let about = PredefinedMenuItem::about(app, Some("关于 AnhePlayer"), None)?;
+    let hide = PredefinedMenuItem::hide(app, Some("隐藏 AnhePlayer"))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?;
+    let quit = PredefinedMenuItem::quit(app, Some("退出 AnhePlayer"))?;
+    let app_submenu = Submenu::with_items(
+        app,
+        "AnhePlayer",
+        true,
+        &[&about, &hide, &hide_others, &quit],
+    )?;
+
+    let undo = PredefinedMenuItem::undo(app, Some("撤销"))?;
+    let redo = PredefinedMenuItem::redo(app, Some("重做"))?;
+    let cut = PredefinedMenuItem::cut(app, Some("剪切"))?;
+    let copy = PredefinedMenuItem::copy(app, Some("复制"))?;
+    let paste = PredefinedMenuItem::paste(app, Some("粘贴"))?;
+    let select_all = PredefinedMenuItem::select_all(app, Some("全选"))?;
+    let edit_submenu = Submenu::with_items(
+        app,
+        "编辑",
+        true,
+        &[&undo, &redo, &cut, &copy, &paste, &select_all],
+    )?;
+
+    let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
+    let maximize = PredefinedMenuItem::maximize(app, Some("缩放"))?;
+    let is_fullscreen = app
+        .get_webview_window("main")
+        .and_then(|window| window.is_fullscreen().ok())
+        .unwrap_or(false);
+    let fullscreen = PredefinedMenuItem::fullscreen(
+        app,
+        Some(if is_fullscreen {
+            "退出全屏幕"
+        } else {
+            "进入全屏幕"
+        }),
+    )?;
+    let close = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
+    let window_submenu = Submenu::with_items(
+        app,
+        "窗口",
+        true,
+        &[&minimize, &maximize, &fullscreen, &close],
+    )?;
+    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    app.set_menu(menu)?;
+    app.manage(MacosMenuState {
+        fullscreen_item: fullscreen,
+        last_fullscreen: std::sync::atomic::AtomicBool::new(is_fullscreen),
+    });
+    Ok(())
 }
 
 /// 只影响播放器进程，不修改 Windows 或代理软件配置。
@@ -237,6 +323,8 @@ pub fn run() {
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.set_shadow(true);
             }
+            #[cfg(target_os = "macos")]
+            build_macos_menu(app.handle())?;
 
             // ── 系统托盘 ──
             // Windows 的「最小化到托盘」会隐藏主窗口，必须提供恢复入口。
@@ -411,6 +499,20 @@ pub fn run() {
                                 serde_json::json!({ "maximized": maximized, "fullscreen": fullscreen }),
                             );
                         }
+                        #[cfg(target_os = "macos")]
+                        if let Some(menu) = window.app_handle().try_state::<MacosMenuState>() {
+                            if menu
+                                .last_fullscreen
+                                .swap(fullscreen, std::sync::atomic::Ordering::Relaxed)
+                                != fullscreen
+                            {
+                                let _ = menu.fullscreen_item.set_text(if fullscreen {
+                                    "退出全屏幕"
+                                } else {
+                                    "进入全屏幕"
+                                });
+                            }
+                        }
                     }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if read_close_behavior() == "exit_app" {
@@ -418,10 +520,19 @@ pub fn run() {
                             return;
                         }
                         api.prevent_close();
-                        if cfg!(target_os = "windows") {
+                        #[cfg(target_os = "windows")]
+                        {
                             let _ = window.hide();
                             let _ = window.set_skip_taskbar(true);
-                        } else {
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            // 红灯关闭只隐藏主窗口；Dock 和托盘均保留恢复入口。
+                            let _ = window.hide();
+                        }
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                        {
+                            // Linux/Wayland 不保证托盘可用，继续保留最小化恢复入口。
                             let _ = window.minimize();
                         }
                     }
@@ -431,7 +542,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .run({
+        .build({
             let mut context = tauri::generate_context!();
             if lyric_window::uses_wayland() {
                 if let Some(lyric) = context
@@ -452,5 +563,11 @@ pub fn run() {
             }
             context
         })
-        .expect("error while running anhe-player tauri application");
+        .expect("error while building anhe-player tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = _event {
+                restore_macos_window(_app);
+            }
+        });
 }

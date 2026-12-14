@@ -153,6 +153,71 @@ test('网络重试只接受明确断网，不把 HTTP、解码、脚本错误和
     }
 });
 
+test('HLS 候选线路在被选中前能起播，模块加载期间取消的线路不得复活', async () => {
+    const opened = [];
+    class Hls extends EventEmitter {
+        static isSupported = () => true;
+        static Events = { MANIFEST_PARSED: 'parsed', ERROR: 'error' };
+        static DefaultConfig = { loader: class {} };
+        attachMedia() {}
+        loadSource(url) {
+            opened.push(url);
+            this.emit('parsed');
+        }
+        destroy() {}
+    }
+    class AudioDevice {
+        async play() {
+            this.onplaying();
+        }
+        pause() {}
+        removeAttribute() {}
+        load() {}
+    }
+    const clock = virtualClock();
+    const load = loadModules(
+        { ...clock, Audio: AudioDevice },
+        {
+            'hls.js': Hls,
+            jotai: require('jotai/vanilla'),
+            nanoid: {},
+            '@common/constant': { LogLevel: {} },
+            '@common/radioBrowser': { DOMESTIC_RADIO_PLATFORM: 'domestic' },
+            '@common/mp3Stream': {},
+            '@infra/radio/domesticCatalog': {},
+            '@infra/radio/hlsTitles': { observeHlsRadioTitle() {} },
+            '@infra/radio/mp3Mse': {},
+            '@infra/radio/qingtingPrograms': {},
+            '@infra/radio/streams': {},
+            '@infra/requestForwarder/renderer': { isReady: () => true },
+            '@infra/tauriBridge/ipc': { tauriListen() {} },
+            './radioHistory': {},
+            '@renderer/mainWindow/core/trackPlayer': {},
+            '@renderer/mainWindow/core/trackPlayer/diagnostics': {
+                logPlayback() {},
+                summarizeSource() {},
+            },
+            '@renderer/mainWindow/core/trackPlayer/store': {},
+        },
+    );
+    const { radioAudioPlayer: player } = load(
+        'renderer/mainWindow/pages/RadioPage/services/radioAudioPlayer.ts',
+    );
+    const session = { station: { platform: 'global' }, startedAt: 0 };
+    player.session = session;
+    const start = (id) =>
+        player.startLine(session, { isHls: true, url: `https://fixture.invalid/${id}.m3u8` }, 1000);
+    const cancelled = start('old');
+    const rejected = assert.rejects(cancelled.ready);
+    cancelled.dispose();
+    const candidate = start('current');
+    const ready = Promise.all([rejected, candidate.ready]);
+    await clock.advance(1000);
+    await ready;
+    assert.deepEqual(opened, ['https://fixture.invalid/current.m3u8']);
+    candidate.dispose();
+});
+
 test('热点外网中断但 onLine 仍为 true，媒体持续缺数据进入有限同线恢复', async () => {
     const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
     let tick;
@@ -632,6 +697,7 @@ test('拉流网络错误只刷新一次；解码失败与自动播放限制不�
 
 function trackPlayer({
     provider,
+    sourceSelection,
     legacyPlayError,
     tracks = 2,
     backupPlatform = 'tx',
@@ -770,9 +836,9 @@ function trackPlayer({
         '@infra/mediaMeta/renderer': { getMeta: async () => null },
         '@infra/localMusic/renderer': {},
         '@infra/pluginManager/renderer': {
-            getPluginByPlatform: () => original,
+            getPluginByPlatform: () => (sourceSelection ? sourceSelection.preferred : original),
             getPluginByHash: (hash) => [original, backup].find((p) => p.hash === hash),
-            getSortedSupportedPlugin: () => [original, backup],
+            getSortedSupportedPlugin: () => sourceSelection?.enabled ?? [original, backup],
             getPluginMeta: () => ({}),
             getPlugins: () => [original, backup],
             getActiveSourceHash: () => activeSourceHash,
@@ -872,6 +938,29 @@ function trackPlayer({
         },
     };
 }
+
+test('首选插件优先命中当前脚本包，可用入口中只有同目录才可复用歌曲 ID', () => {
+    const preferred = { hash: 'primary', platform: 'QQ音乐', lxSourceKey: 'tx' };
+    const sameSource = { hash: 'backup', platform: '备用 QQ', lxSourceKey: 'tx' };
+    const wrongSource = { hash: 'other', platform: 'QQ音乐', lxSourceKey: 'kg' };
+    const sourceSelection = { preferred, enabled: [wrongSource, sameSource, preferred] };
+    const { player } = trackPlayer({ sourceSelection });
+    assert.equal(player.getPreferredPlugin('QQ音乐'), preferred);
+    sourceSelection.enabled = [wrongSource, sameSource];
+    assert.equal(player.getPreferredPlugin('QQ音乐'), sameSource);
+    sourceSelection.enabled = [wrongSource];
+    assert.equal(player.getPreferredPlugin('QQ音乐'), undefined);
+});
+
+test('没有首选插件时按平台名称或源标识匹配，只有跨平台候选时留给搜索换源', () => {
+    const qq = { hash: 'qq', platform: 'QQ音乐', lxSourceKey: 'tx' };
+    const other = { hash: 'other', platform: '酷狗' };
+    const { player } = trackPlayer({ sourceSelection: { enabled: [other, qq] } });
+    assert.equal(player.getPreferredPlugin('QQ音乐'), qq);
+    assert.equal(player.getPreferredPlugin('tx'), qq);
+    assert.equal(player.getPreferredPlugin('网易云'), undefined);
+    assert.equal(player.getPreferredPlugin(''), undefined);
+});
 
 test('播放中断网重载原线路，保留断点与音质，真实进度确认后才退出缓冲', async () => {
     const { player, media, clock, values, trace, PlayerState } = trackPlayer({

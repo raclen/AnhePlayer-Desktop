@@ -31,6 +31,7 @@ export const RADIO_BITRATE_FILTERS: IRadioBitrateFilter[] = [
 export interface IRadioBrowserMetadata {
     country: string;
     countryCode: string;
+    state?: string;
     language: string;
     tags: string[];
     codec: string;
@@ -87,6 +88,7 @@ export function isRadioStation(value: unknown): value is IRadioStation {
         [metadata.country, metadata.countryCode, metadata.language, metadata.codec].every(
             (field) => typeof field === 'string',
         ) &&
+        (metadata.state === undefined || typeof metadata.state === 'string') &&
         Array.isArray(metadata.tags) &&
         metadata.tags.every((tag) => typeof tag === 'string') &&
         [metadata.bitrate, metadata.clickCount, metadata.clickTrend, metadata.votes].every(
@@ -107,6 +109,7 @@ export function snapshotRadioStation(station: IRadioStation): IRadioStation {
     const {
         country,
         countryCode,
+        state,
         language,
         tags,
         codec,
@@ -126,6 +129,7 @@ export function snapshotRadioStation(station: IRadioStation): IRadioStation {
         radioBrowser: {
             country,
             countryCode,
+            state,
             language,
             tags: [...tags],
             codec,

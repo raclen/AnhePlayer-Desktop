@@ -52,6 +52,9 @@ const {
 const { createForwardedHlsLoader, createQingtingHlsLoader } = load('infra/radio/hlsForwarder');
 const { RadioPlaybackError, tryRadioLines } = load('infra/radio/playbackAttempts');
 const { normalizeRadioBrowserMirror, raceRadioBrowserMirrors } = load('infra/radioBrowser/mirrors');
+const { attachRadioStationStreamKey, deduplicateRadioStations, normalizeRadioStreamKey } = load(
+    'infra/radioBrowser/deduplicate',
+);
 
 function radioStorageFixture(values = {}, overrides = {}) {
     return {
@@ -81,6 +84,30 @@ function radioStationPair() {
         radioBrowser: { ...domestic.radioBrowser, country: 'China', countryCode: 'CN' },
     };
     return { domestic, global };
+}
+
+function globalStation(id, title, streamUrl, countryCode = 'SG', state) {
+    const station = {
+        platform: 'radio-browser',
+        id,
+        title,
+        artist: '',
+        album: '',
+        radioBrowser: {
+            country: countryCode,
+            countryCode,
+            ...(state ? { state } : {}),
+            language: '',
+            tags: [],
+            codec: '',
+            bitrate: 0,
+            clickCount: 0,
+            clickTrend: 0,
+            votes: 0,
+        },
+    };
+    attachRadioStationStreamKey(station, streamUrl);
+    return station;
 }
 
 function musicSheetFixture(sheets, beforeReplace) {
@@ -684,6 +711,7 @@ test('全球首屏只请求 100 条并包含中国台，内存命中才跳过 UU
         stationuuid: id,
         lastcheckok: 1,
         name: '测试国际台',
+        country: 'Japan',
         countrycode: 'JP',
         url_resolved: stream,
         hls: 1,
@@ -692,7 +720,9 @@ test('全球首屏只请求 100 条并包含中国台，内存命中才跳过 UU
         ...row,
         stationuuid: '10000000-0000-0000-0000-000000000002',
         name: '测试国内台',
+        country: 'China',
         countrycode: 'CN',
+        url_resolved: 'https://example.invalid/domestic.m3u8',
     };
     let canCache = true;
     const radio = load('infra/radioBrowser/renderer', {
@@ -735,6 +765,140 @@ test('全球首屏只请求 100 条并包含中国台，内存命中才跳过 UU
     assert.equal(isRadioStation(data[0]), true);
 });
 
+test('全球目录去重保留首个 UUID，并识别跨协议镜像与旋转查询参数', () => {
+    const first = globalStation(
+        '8153ae5a-0cb6-4ed2-b54d-6e24ca5be5b6',
+        'First listing',
+        'http://STREAM.example.com:80/live.mp3?token=old&format=aac',
+    );
+    const uuidOnly = {
+        ...globalStation(first.id.toUpperCase(), 'Renamed station', 'https://other.example/live'),
+    };
+    const mirror = globalStation(
+        'fff132f1-0b79-11e9-a80b-52543be04c81',
+        'Second listing',
+        'https://stream.example.com/live.mp3?format=aac&token=rotated',
+        'MY',
+    );
+    assert.equal(
+        normalizeRadioStreamKey('http://STREAM.example.com:80/live.mp3?token=old&format=aac'),
+        normalizeRadioStreamKey('https://stream.example.com/live.mp3?format=aac&token=new'),
+    );
+    assert.equal(normalizeRadioStreamKey('https://example.com/?token=one'), null);
+    assert.deepEqual(deduplicateRadioStations([first, uuidOnly, mirror]), [first]);
+});
+
+test('全球目录按国家、州与归一化台名去重，不合并跨地区的同名台', () => {
+    const aac = globalStation(
+        '8153ae5a-0cb6-4ed2-b54d-6e24ca5be5b6',
+        'LOVE 972',
+        'https://example.invalid/aac',
+    );
+    const mp3 = globalStation(
+        'fff132f1-0b79-11e9-a80b-52543be04c81',
+        'Love 972 Radio',
+        'https://example.invalid/mp3',
+    );
+    const hongKong = globalStation(
+        '281266d0-b8e9-4eec-b044-8ceefc03721b',
+        'LOVE 972',
+        'https://example.invalid/hk',
+        'HK',
+    );
+    const california = globalStation(
+        '8b90726c-f093-4a3d-83cf-3ca85722de48',
+        'City Radio',
+        'https://example.invalid/ca',
+        'US',
+        'California',
+    );
+    const texas = globalStation(
+        '10000000-0000-4000-8000-000000000001',
+        'City Radio',
+        'https://example.invalid/tx',
+        'US',
+        'Texas',
+    );
+    const unknownState = globalStation(
+        '10000000-0000-4000-8000-000000000002',
+        'City Radio',
+        'https://example.invalid/us',
+        'US',
+    );
+    assert.deepEqual(
+        deduplicateRadioStations([aac, mp3, hongKong, california, texas, unknownState]),
+        [aac, hongKong, california, texas, unknownState],
+    );
+});
+
+test('全球搜索分页合并按原始偏移推进，重复条目不影响后续页', async () => {
+    const first = globalStation(
+        '8153ae5a-0cb6-4ed2-b54d-6e24ca5be5b6',
+        'LOVE 972',
+        'https://example.invalid/aac',
+    );
+    const duplicate = globalStation(
+        'fff132f1-0b79-11e9-a80b-52543be04c81',
+        'Love 972 Radio',
+        'https://example.invalid/mp3',
+    );
+    const other = globalStation(
+        '281266d0-b8e9-4eec-b044-8ceefc03721b',
+        'Class 95',
+        'https://example.invalid/class95',
+    );
+    const row = (station) => ({
+        stationuuid: station.id,
+        lastcheckok: 1,
+        name: station.title,
+        country: station.radioBrowser.country,
+        countrycode: station.radioBrowser.countryCode,
+        url_resolved:
+            station.id === other.id
+                ? 'https://stream.example.invalid/class95.mp3'
+                : `https://stream.example.invalid/${station.id}.mp3`,
+    });
+    const fillers = Array.from({ length: 38 }, (_, index) =>
+        globalStation(
+            `10000000-0000-4000-8000-${String(index + 10).padStart(12, '0')}`,
+            `Filler ${index + 1}`,
+            `https://example.invalid/filler-${index + 1}.mp3`,
+        ),
+    );
+    const pages = new Map([
+        ['0', [row(first), row(duplicate), ...fillers.map(row)]],
+        ['40', [row(other)]],
+    ]);
+    const radio = load('infra/radioBrowser/renderer', {
+        '@infra/radio/request': {
+            async requestRadioJson(url) {
+                const request = new URL(url);
+                if (request.pathname === '/json/servers') {
+                    return { data: [{ name: 'de1.api.radio-browser.info' }], canCache: true };
+                }
+                return {
+                    data: pages.get(request.searchParams.get('offset')) ?? [],
+                    canCache: true,
+                };
+            },
+        },
+        './directoryCache': {
+            loadRadioDirectory: async (_spec, fetchPage) => (await fetchPage()).page,
+        },
+    });
+    const firstPage = await radio.searchStations({}, 0);
+    assert.deepEqual(
+        firstPage.data.map(({ id }) => id),
+        [first.id, ...fillers.map(({ id }) => id)],
+    );
+    assert.equal(firstPage.nextOffset, 40);
+    const secondPage = await radio.searchStations({}, 40);
+    assert.deepEqual(
+        deduplicateRadioStations([...firstPage.data, ...secondPage.data]).map(({ id }) => id),
+        [first.id, ...fillers.map(({ id }) => id), other.id],
+    );
+});
+
 test('全球搜索不复用排除中国台的旧缓存，默认中国和中文时仍能搜到目标台', async () => {
     const query = '相声';
     const searchPath = `/json/stations/search?${new URLSearchParams({
@@ -752,23 +916,28 @@ test('全球搜索不复用排除中国台的旧缓存，默认中国和中文�
     const domestic = {
         stationuuid: '10000000-0000-0000-0000-000000000003',
         name: '听云相声台',
+        country: 'China',
         countrycode: 'CN',
         language: 'chinese',
         bitrate: 0,
         lastcheckok: 1,
-        url_resolved: 'https://example.invalid/live.mp3',
+        url_resolved: 'https://example.invalid/domestic.mp3',
     };
     const overseas = {
         ...domestic,
         stationuuid: '10000000-0000-0000-0000-000000000004',
         name: '海外相声台',
+        country: 'United States',
         countrycode: 'US',
+        url_resolved: 'https://example.invalid/overseas.mp3',
     };
     const english = {
         ...domestic,
         stationuuid: '10000000-0000-0000-0000-000000000005',
         name: '国内英语台',
+        country: 'China',
         language: 'english',
+        url_resolved: 'https://example.invalid/english.mp3',
     };
     const searches = [];
     const radio = load('infra/radioBrowser/renderer', {
@@ -838,6 +1007,64 @@ test('全球搜索不复用排除中国台的旧缓存，默认中国和中文�
         ['CN', 'chinese'],
     ]);
     assert.ok((await radio.getFacets()).countries.some(({ value }) => value === 'CN'));
+});
+
+test('全球目录缓存过滤重复展示项，但不写入直播地址与内存去重键', async () => {
+    const secret = 'https://stream.example.invalid/private-token-value.mp3';
+    const first = {
+        ...globalStation('8153ae5a-0cb6-4ed2-b54d-6e24ca5be5b6', 'LOVE 972', secret),
+        url: secret,
+        radioBrowser: {
+            ...globalStation('8153ae5a-0cb6-4ed2-b54d-6e24ca5be5b6', 'LOVE 972', secret)
+                .radioBrowser,
+            state: 'Central Singapore',
+        },
+    };
+    const duplicate = {
+        ...first,
+        id: 'fff132f1-0b79-11e9-a80b-52543be04c81',
+        title: 'Love 972 Radio',
+        radioBrowser: { ...first.radioBrowser, state: 'Central Singapore' },
+    };
+    assert.ok(
+        !Object.getOwnPropertySymbols(first).some((symbol) =>
+            symbol.description?.includes('streamKey'),
+        ),
+    );
+
+    let persisted;
+    const { loadRadioDirectory } = load('infra/radioBrowser/directoryCache', {
+        '@renderer/common/kvStore': {
+            asyncKV: {
+                get: async () => persisted,
+                set: async (_key, value) => {
+                    persisted = value;
+                },
+            },
+        },
+    });
+    const request = { key: 'global:/dedupe', limit: 100, nextOffset: null };
+    const fetched = await loadRadioDirectory(request, async () => ({
+        page: { data: [first, duplicate], nextOffset: null },
+        canCache: true,
+    }));
+    assert.deepEqual(
+        fetched.data.map(({ id }) => id),
+        [first.id],
+    );
+    assert.ok(persisted);
+    assert.equal(persisted.includes(secret), false);
+    assert.equal(persisted.includes('private-token-value'), false);
+    assert.equal(persisted.includes('Central Singapore'), true);
+
+    const cached = await loadRadioDirectory(request, async () => {
+        throw new Error('新鲜缓存不应再次请求');
+    });
+    assert.equal(cached.cachedAt !== undefined, true);
+    assert.deepEqual(
+        cached.data.map(({ id }) => id),
+        [first.id],
+    );
 });
 
 test('混合历史按来源迁移：写入失败保留原记录，清空与删除只作用于指定目录', async () => {

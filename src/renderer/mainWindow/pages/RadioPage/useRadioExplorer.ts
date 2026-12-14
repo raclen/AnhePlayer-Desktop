@@ -8,6 +8,7 @@ import {
     type DomesticRadioFilter,
 } from '@infra/radio/domesticCatalog';
 import type { IRadioDirectoryResult } from '@infra/radioBrowser/directoryCache';
+import { deduplicateRadioStations } from '@infra/radioBrowser/deduplicate';
 import type { IRadioStationFilters } from '@infra/radioBrowser/renderer';
 
 const EMPTY_STATIONS: IRadioStation[] = [];
@@ -263,13 +264,7 @@ function useInternationalRadioSearch(
     const pages = current?.pages;
     const results = useMemo(() => {
         if (!pages?.length) return EMPTY_STATIONS;
-        const stations = new Map<string, IRadioStation>();
-        for (const page of pages) {
-            for (const station of page.data) {
-                if (!stations.has(station.id)) stations.set(station.id, station);
-            }
-        }
-        return [...stations.values()];
+        return deduplicateRadioStations(pages.flatMap((page) => page.data));
     }, [pages]);
     const cachedAt = pages?.reduce<number | undefined>((oldest, { cachedAt }) => {
         if (cachedAt === undefined) return oldest;

@@ -7,6 +7,7 @@ import {
     normalizeRadioCountryCode,
 } from '@common/radioBrowser';
 import { requestRadioJson } from '@infra/radio/request';
+import { attachRadioStationStreamKey, deduplicateRadioStations } from './deduplicate';
 import { loadRadioDirectory, type IRadioDirectoryLoadOptions } from './directoryCache';
 import {
     normalizeRadioBrowserMirror,
@@ -49,6 +50,7 @@ interface IRadioBrowserStation {
     tags?: unknown;
     country?: unknown;
     countrycode?: unknown;
+    state?: unknown;
     language?: unknown;
     codec?: unknown;
     bitrate?: unknown;
@@ -305,6 +307,7 @@ function mapStation(
 
     const country = normalizeText(station.country).slice(0, 48);
     const countryCode = normalizeText(station.countrycode).toUpperCase().slice(0, 2);
+    const state = normalizeText(station.state).slice(0, 64);
     const language = normalizeText(station.language).slice(0, 60);
     const codec = normalizeText(station.codec).toUpperCase().slice(0, 20);
     const bitrate = normalizeCount(station.bitrate);
@@ -319,7 +322,7 @@ function mapStation(
     const artist = [country, language].filter(Boolean).join(' · ');
     const album = [codec, bitrate > 0 ? `${bitrate} kbps` : ''].filter(Boolean).join(' · ');
 
-    return {
+    const result: IRadioBrowserMusicItem = {
         platform: RADIO_BROWSER_PLATFORM,
         id,
         title,
@@ -328,6 +331,7 @@ function mapStation(
         radioBrowser: {
             country,
             countryCode,
+            ...(state ? { state } : {}),
             language,
             tags,
             codec,
@@ -339,6 +343,8 @@ function mapStation(
             votes: normalizeCount(station.votes),
         },
     };
+    if (streams[0]?.url) attachRadioStationStreamKey(result, streams[0].url);
+    return result;
 }
 
 function mapFacets(
@@ -411,12 +417,12 @@ function mapStations(
     limit: number,
     canCache: boolean,
 ): IRadioBrowserMusicItem[] {
-    const stations = new Map<string, IRadioBrowserMusicItem>();
-    for (const row of rows.slice(0, limit)) {
-        const station = mapStation(row, canCache);
-        if (station && !stations.has(station.id)) stations.set(station.id, station);
-    }
-    return [...stations.values()];
+    return deduplicateRadioStations(
+        rows.slice(0, limit).flatMap((row) => {
+            const station = mapStation(row, canCache);
+            return station ? [station] : [];
+        }),
+    );
 }
 
 export function searchStations(

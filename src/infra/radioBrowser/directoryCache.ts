@@ -1,4 +1,5 @@
 import { isRadioDirectoryStation, type IRadioBrowserMusicItem } from '@common/radioBrowser';
+import { deduplicateRadioStations } from './deduplicate';
 import { asyncKV } from '@renderer/common/kvStore';
 
 const STORAGE_KEY = 'radio.directory.v1';
@@ -49,6 +50,7 @@ const CACHE_FIELDS = [
     'radioBrowser',
     'country',
     'countryCode',
+    'state',
     'language',
     'tags',
     'codec',
@@ -119,6 +121,10 @@ async function hashKey(requestKey: string): Promise<string | undefined> {
     }
 }
 
+function normalizePage(page: IRadioDirectoryPage): IRadioDirectoryPage {
+    return { ...page, data: deduplicateRadioStations(page.data) };
+}
+
 async function store(key: string, result: INetworkPage): Promise<void> {
     if (result.canCache && result.partial) return;
     const entries = await readEntries();
@@ -162,7 +168,11 @@ export async function loadRadioDirectory(
         snapshot.data.length <= request.limit &&
         (snapshot.nextOffset === null || snapshot.nextOffset === request.nextOffset) &&
         retained(snapshot.savedAt, now)
-            ? { data: snapshot.data, nextOffset: snapshot.nextOffset, cachedAt: snapshot.savedAt }
+            ? {
+                  data: deduplicateRadioStations(snapshot.data),
+                  nextOffset: snapshot.nextOffset,
+                  cachedAt: snapshot.savedAt,
+              }
             : undefined;
     if (cached && !force && now - cached.cachedAt < FRESHNESS) return cached;
     if (cached) onCached?.(cached);
@@ -171,8 +181,9 @@ export async function loadRadioDirectory(
     if (!pending) {
         pending = fetchPage()
             .then(async (result) => {
-                if (key) await store(key, result);
-                return result;
+                const normalized = { ...result, page: normalizePage(result.page) };
+                if (key) await store(key, normalized);
+                return normalized;
             })
             .finally(() => pendingRequests.delete(request.key));
         pendingRequests.set(request.key, pending);

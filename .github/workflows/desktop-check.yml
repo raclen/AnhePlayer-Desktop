@@ -92,7 +92,7 @@ jobs:
                   scripts/amll-lyric.test.cjs scripts/amll-source.test.cjs scripts/lyric-effects.test.cjs
                   scripts/netease-account.test.cjs scripts/qq-account.test.cjs
                   scripts/qq-login-callback.test.cjs scripts/updater-manifest.test.mjs
-                  scripts/download-metadata.test.cjs
+                  scripts/download-metadata.test.cjs scripts/audio-fade.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit

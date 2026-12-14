@@ -5,6 +5,7 @@ import {
 } from '@infra/pluginManager/common/lxRuntime';
 
 export const PLAYBACK_BUDGET_MS = 12_000;
+export const SOURCE_GROUP_BUDGET_MS = 30_000;
 const PREPARE_BACKUP_AT_MS = 3_500;
 const TRY_BACKUP_AT_MS = 6_000;
 const MIN_MEDIA_BUDGET_MS = 1_500;
@@ -118,6 +119,12 @@ export function shouldRefreshPlaybackSource(error: unknown): boolean {
 
 export type PlaybackSourceJob<T> = (window: PlaybackWindow) => Promise<T | null>;
 
+/** 按导入脚本分组的备源。一个 sourceHash 内的平台必须耗尽后才进入下一组。 */
+export interface PlaybackSourceGroup<T> {
+    key: string;
+    jobs: readonly PlaybackSourceJob<T>[];
+}
+
 type Attempt<T> =
     | { status: 'playing'; source: T }
     | { status: 'failed'; error: unknown; source?: T };
@@ -133,6 +140,11 @@ interface PlaybackRecoveryOptions<T> {
     primary?: PlaybackSourceJob<T>;
     failure?: { error: unknown; source?: T };
     alternatives?: (window: PlaybackWindow) => Promise<readonly PlaybackSourceJob<T>[]>;
+    /** 按导入脚本分组依次尝试；每组共享 sourceGroupBudgetMs。 */
+    alternativeGroups?: (window: PlaybackWindow) => Promise<readonly PlaybackSourceGroup<T>[]>;
+    /** primary 所属脚本包；该包与 primary 共用 requestedAt 起算的 30 秒。 */
+    primarySourceGroupKey?: string;
+    sourceGroupBudgetMs?: number;
     refresh?: (source: T, window: PlaybackWindow) => Promise<T | null>;
     /** 网络波动时优先重载同一线路；取址失败时可重新解析原来源。 */
     retryNetwork?: (source: T | undefined, window: PlaybackWindow) => Promise<T | null>;
@@ -142,6 +154,211 @@ interface PlaybackRecoveryOptions<T> {
     onFailure?: (error: unknown, source?: T) => void;
     onYieldPrimary?: () => T | undefined;
     canUse?: (source: T) => boolean;
+}
+
+async function runGroupedPlaybackRecovery<T>(
+    window: PlaybackWindow,
+    options: PlaybackRecoveryOptions<T>,
+    requestedAt: number,
+): Promise<PlaybackRecoveryResult<T>> {
+    const groupBudget = options.sourceGroupBudgetMs ?? SOURCE_GROUP_BUDGET_MS;
+    const canUse = options.canUse ?? (() => true);
+    const tryMedia = async (
+        source: T,
+        attemptWindow: PlaybackWindow,
+        loadMs: number,
+    ): Promise<Attempt<T>> => {
+        try {
+            await withinPlaybackWindow(attemptWindow, loadMs, (stage) =>
+                options.play(source, stage),
+            );
+            return { status: 'playing', source };
+        } catch (error) {
+            return { status: 'failed', error, source };
+        }
+    };
+
+    let failure: Extract<Attempt<T>, { status: 'failed' }> = {
+        status: 'failed',
+        error: new PlaybackStartError('no-source'),
+        ...options.failure,
+    };
+    const primaryWindow = {
+        ...window,
+        deadline: Math.min(window.deadline, requestedAt + groupBudget),
+    };
+
+    if (options.primary) {
+        const result = await withinPlaybackWindow<Attempt<T>>(
+            primaryWindow,
+            Infinity,
+            async (stage): Promise<Attempt<T>> => {
+                try {
+                    const source = await options.primary!(stage);
+                    if (source == null) throw new PlaybackStartError('no-source');
+                    return await tryMedia(source, stage, Infinity);
+                } catch (error) {
+                    return { status: 'failed', error };
+                }
+            },
+        ).catch(
+            (error): Extract<Attempt<T>, { status: 'failed' }> => ({
+                status: 'failed',
+                error,
+            }),
+        );
+        if (result.status === 'playing') return result;
+        failure = result;
+    }
+
+    const retryNetwork = async (
+        current: Extract<Attempt<T>, { status: 'failed' }>,
+        attemptWindow: PlaybackWindow,
+    ): Promise<PlaybackRecoveryResult<T> | Extract<Attempt<T>, { status: 'failed' }>> => {
+        let networkRetries = 0;
+        let next = current;
+        while (
+            options.retryNetwork &&
+            (options.canRetryNetwork?.(next.source) ?? true) &&
+            shouldRetryPlaybackNetwork(next.error)
+        ) {
+            const delay = NETWORK_RETRY_DELAYS_MS[networkRetries];
+            if (
+                delay === undefined ||
+                playbackTimeLeft(attemptWindow) <= delay + MIN_MEDIA_BUDGET_MS
+            )
+                return { status: 'network-failed' };
+            networkRetries++;
+            options.onNetworkRetry?.(networkRetries);
+            await waitForBudgetTick(delay, attemptWindow.signal);
+            throwIfLxCancelled(attemptWindow.signal);
+            try {
+                const refreshed = await options.retryNetwork!(next.source, attemptWindow);
+                if (refreshed == null) throw new PlaybackStartError('no-source');
+                const result = await tryMedia(refreshed, attemptWindow, BACKUP_LOAD_MS);
+                if (result.status === 'playing') return result;
+                next = result;
+            } catch (error) {
+                next = { status: 'failed', error, source: next.source };
+            }
+        }
+        return next;
+    };
+
+    if (options.failure || options.primary) {
+        options.onFailure?.(failure.error, failure.source);
+        const retried = await retryNetwork(failure, primaryWindow);
+        if (retried.status === 'playing') return retried;
+        if (retried.status === 'network-failed') {
+            if (typeof navigator !== 'undefined' && navigator.onLine === true) {
+                failure = {
+                    status: 'failed',
+                    error: new PlaybackStartError('yielded'),
+                    source: failure.source,
+                };
+            } else {
+                return retried;
+            }
+        } else if (retried.status === 'failed') {
+            failure = retried;
+        }
+        // 同源有限网络重试耗尽后，过期 URL 再只刷新一次；刷新仍受当前 30 秒片段限制。
+        if (
+            options.refresh &&
+            failure.source != null &&
+            shouldRefreshPlaybackSource(failure.error) &&
+            playbackTimeLeft(primaryWindow) > MIN_MEDIA_BUDGET_MS
+        ) {
+            const refreshWindow = {
+                ...primaryWindow,
+                deadline: Math.min(
+                    primaryWindow.deadline - MIN_MEDIA_BUDGET_MS,
+                    performance.now() + REFRESH_BUDGET_MS,
+                ),
+            };
+            const refreshed = await withinPlaybackWindow(
+                refreshWindow,
+                REFRESH_RESOLVE_MS,
+                (stage) => options.refresh!(failure.source!, stage),
+            ).catch((): null => null);
+            if (refreshed != null) {
+                const result = await tryMedia(refreshed, primaryWindow, BACKUP_LOAD_MS);
+                if (result.status === 'playing') return result;
+                failure = result;
+            }
+        }
+    }
+
+    // 保留空的当前组：它是 primary 所属 30 秒时间片的锚点，后续组必须 fresh 计时。
+    const groups = await options.alternativeGroups!(window);
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+        const group = groups[groupIndex];
+        const isPrimaryGroup = group.key === options.primarySourceGroupKey;
+        const groupStartedAt = isPrimaryGroup ? requestedAt : performance.now();
+        const groupWindow = {
+            ...window,
+            deadline: Math.min(window.deadline, groupStartedAt + groupBudget),
+        };
+        if (playbackTimeLeft(groupWindow) <= 0) continue;
+
+        options.onFailure?.(failure.error, failure.source);
+        let groupFailure = groupIndex === 0 ? failure : undefined;
+        for (const job of group.jobs) {
+            if (groupWindow.signal.aborted || playbackTimeLeft(groupWindow) <= 0) break;
+            let source: T | null = null;
+            try {
+                source = await withinPlaybackWindow(groupWindow, BACKUP_RESOLVE_MS, job);
+            } catch (error) {
+                groupFailure = { status: 'failed', error };
+            }
+            if (source == null || !canUse(source)) continue;
+
+            const result = await tryMedia(source, groupWindow, BACKUP_LOAD_MS);
+            if (result.status === 'playing') return result;
+            groupFailure = result;
+            options.onFailure?.(result.error, result.source);
+
+            // 直链过期或实际拉流遇到可恢复网络错误时，只在本组剩余预算内重取一次原线路。
+            // 刷新不改变 groupWindow.deadline，不能借刷新延长 30 秒或 90 秒总期限。
+            if (options.refresh && shouldRefreshPlaybackSource(result.error)) {
+                const refreshWindow = {
+                    ...groupWindow,
+                    deadline: Math.min(
+                        groupWindow.deadline - MIN_MEDIA_BUDGET_MS,
+                        performance.now() + REFRESH_BUDGET_MS,
+                    ),
+                };
+                if (playbackTimeLeft(refreshWindow) > 0) {
+                    const refreshed = await withinPlaybackWindow(
+                        refreshWindow,
+                        REFRESH_RESOLVE_MS,
+                        (stage) => options.refresh!(source!, stage),
+                    ).catch((): null => null);
+                    if (refreshed != null) {
+                        const refreshedResult = await tryMedia(
+                            refreshed,
+                            groupWindow,
+                            BACKUP_LOAD_MS,
+                        );
+                        if (refreshedResult.status === 'playing') return refreshedResult;
+                        groupFailure = refreshedResult;
+                        options.onFailure?.(refreshedResult.error, refreshedResult.source);
+                    }
+                }
+            }
+            const retried = await retryNetwork(result, groupWindow);
+            if (retried.status === 'playing') return retried;
+            // 在线时不能因为同源网络重试耗尽而放弃后续已导入音源；
+            // 明确离线才保留 network-failed，让上层显示网络恢复提示。
+            if (retried.status === 'network-failed') {
+                if (typeof navigator === 'undefined' || navigator.onLine !== true) return retried;
+                continue;
+            }
+            if (retried.status === 'failed') groupFailure = retried;
+        }
+        if (groupFailure) failure = groupFailure;
+    }
+    return failure;
 }
 
 /** 只预取候选地址，不创建第二条正在播放的音频流。队列顺序为同时就绪时的优先级。 */
@@ -269,6 +486,9 @@ export async function runPlaybackRecovery<T>(
             options.window,
             Infinity,
             async (window): Promise<PlaybackRecoveryResult<T>> => {
+                if (options.alternativeGroups) {
+                    return runGroupedPlaybackRecovery(window, options, requestedAt);
+                }
                 const pool =
                     options.alternatives &&
                     new PreparedSources(

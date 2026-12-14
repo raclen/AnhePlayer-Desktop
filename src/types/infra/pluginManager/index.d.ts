@@ -74,6 +74,13 @@ export interface IGetMediaSourceParams {
     onFailure?: (failure: LxMediaFailure) => void;
 }
 
+export interface IActivateSourceGroupParams {
+    sourceHash: string;
+    expectedActiveSourceHash: string;
+    expectedSelectionEpoch: number;
+    signal?: AbortSignal;
+}
+
 /** getMediaSource adapter 的返回值 */
 export interface IGetMediaSourceResult extends IPlugin.IMediaSourceResult {
     /** 实际获取到的音质 */

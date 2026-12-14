@@ -638,32 +638,56 @@ function buildLxMusicInfo(
     sourceKey: string,
 ): Record<string, any> {
     const info = extractLxMusicInfo(musicItem);
+    const raw = (musicItem as any)?.raw ?? (musicItem as any)?.musicInfo ?? {};
+    const meta = info.meta ?? {};
+    // 平台播放标识优先于列表/队列 id；v2 歌单只把平台标识放在 meta 中。
     const fallbackId =
-        info.id ??
-        info.songId ??
         info.songmid ??
+        info.songId ??
+        meta.songId ??
         info.hash ??
         info.rid ??
         info.DC_TARGETID ??
         info.contentId ??
-        info.copyrightId;
+        info.copyrightId ??
+        meta.contentId ??
+        meta.copyrightId ??
+        raw.id ??
+        info.id;
 
     if (sourceKey === 'kg') {
-        info.hash ??= fallbackId;
+        info.hash ??= meta.hash ?? fallbackId;
+        info.albumAudioId ??= meta.albumAudioId;
     } else if (sourceKey === 'tx') {
         // QQ 的歌曲 MID 和媒体文件 MID 各自有用途，不从一种标识推断另一种。
-        info.songmid ??=
-            info.mid ?? info.meta?.musicId ?? info.meta?.songId ?? info.id ?? info.songId;
-        info.strMediaMid ??= info.file?.media_mid ?? info.media_mid ?? info.meta?.strMediaMid;
+        info.songmid ??= info.mid ?? meta.musicId ?? meta.songId ?? info.id ?? info.songId;
+        info.songId ??= meta.id;
+        info.strMediaMid ??= info.file?.media_mid ?? info.media_mid ?? meta.strMediaMid;
+        info.albumMid ??= meta.albumMid;
     } else {
         info.songmid ??= fallbackId;
+    }
+    if (sourceKey === 'mg') {
+        info.copyrightId ??= meta.copyrightId;
+        info.contentId ??= meta.contentId;
     }
 
     info.source = sourceKey;
     info.name = typeof info.name === 'string' ? info.name : info.title;
     info.singer = typeof info.singer === 'string' ? info.singer : info.artist;
-    info.albumName =
-        typeof info.albumName === 'string' ? info.albumName : (info.album?.name ?? info.album);
+    // 脚本读取扁平字段；空字符串不能挡住 v2 meta 和原平台专辑信息。
+    info.albumName = firstCleanSearchText(
+        info.albumName,
+        meta.albumName,
+        info.album?.name,
+        info.album,
+        raw.album?.name,
+        raw.al?.name,
+    );
+    info.albumId ??= meta.albumId ?? info.album?.id ?? info.al?.id ?? raw.album?.id ?? raw.al?.id;
+    info.img ??= meta.picUrl ?? info.artwork;
+    info.types ??= meta.qualitys ?? [];
+    info._types ??= meta._qualitys ?? {};
     info.typeUrl ??= {};
 
     return info;
@@ -3397,11 +3421,16 @@ export async function executeLxPluginCode(
                         return officialSource;
                     }
 
+                    const scriptMusicInfo = { ...musicInfo };
+                    // LX 标准请求不包含内部 id，避免脚本用 id || songmid 取错；汽水扩展保留原 track 合约。
+                    if (['wy', 'tx', 'kg', 'kw', 'mg'].includes(sourceKey)) {
+                        delete scriptMusicInfo.id;
+                    }
                     const payload = {
                         source: sourceKey,
                         action: 'musicUrl',
                         info: {
-                            musicInfo,
+                            musicInfo: scriptMusicInfo,
                             type: lxQuality,
                         },
                     };

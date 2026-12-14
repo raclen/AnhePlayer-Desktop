@@ -681,6 +681,65 @@ test('激活音源配置写失败时回滚本次替换，当前版本仍可用',
     );
 });
 
+test('播放确认后的整包激活同步更新 enabled；配置失败回滚整包 meta 与默认音源', async (t) => {
+    const oldPath = installedPluginPath('old-source.js');
+    const newPath = installedPluginPath('new-source.js');
+    const harness = createBridgeHarness({
+        initialFiles: [
+            [oldPath, '1.0.0 old-source'],
+            [newPath, '2.0.0 new-source'],
+        ],
+    });
+    t.after(harness.cleanup);
+
+    const all = await customPlugins(harness.bridge);
+    assert.equal(all.length, 2);
+    const oldSource = all.find((plugin) => plugin.version === '1.0.0');
+    const newSource = all.find((plugin) => plugin.version === '2.0.0');
+    assert.ok(oldSource);
+    assert.ok(newSource);
+    assert.equal(typeof harness.bridge.getSourceSelectionRevision, 'function');
+    const initialActive = await harness.bridge.getActiveSourceHash();
+    const initialEpoch = harness.bridge.getSourceSelectionRevision();
+
+    // A→B→A 的最终 active hash 与旧值相同，selection epoch 仍必须前进。
+    await harness.bridge.setActiveSourceHash(newSource.sourceHash);
+    await harness.bridge.setActiveSourceHash(initialActive);
+    const selectionEpoch = harness.bridge.getSourceSelectionRevision();
+    assert.ok(selectionEpoch >= initialEpoch + 2);
+    await assert.rejects(
+        harness.bridge.activateSourceGroup({
+            sourceHash: newSource.sourceHash,
+            expectedActiveSourceHash: initialActive,
+            expectedSelectionEpoch: initialEpoch,
+        }),
+    );
+
+    await harness.bridge.activateSourceGroup({
+        sourceHash: newSource.sourceHash,
+        expectedActiveSourceHash: initialActive,
+        expectedSelectionEpoch: selectionEpoch,
+    });
+    assert.equal(await harness.bridge.getActiveSourceHash(), newSource.sourceHash);
+    let meta = await harness.bridge.getAllPluginMeta();
+    assert.equal(meta[newSource.hash].enabled, true);
+    assert.equal(meta[oldSource.hash].enabled, false);
+
+    harness.setRejectConfigWrite(true);
+    const beforeFailureEpoch = harness.bridge.getSourceSelectionRevision();
+    await assert.rejects(
+        harness.bridge.activateSourceGroup({
+            sourceHash: oldSource.sourceHash,
+            expectedActiveSourceHash: newSource.sourceHash,
+            expectedSelectionEpoch: beforeFailureEpoch,
+        }),
+    );
+    assert.equal(await harness.bridge.getActiveSourceHash(), newSource.sourceHash);
+    meta = await harness.bridge.getAllPluginMeta();
+    assert.equal(meta[newSource.hash].enabled, true);
+    assert.equal(meta[oldSource.hash].enabled, false);
+});
+
 test('旧文件无法移出扫描目录时回滚本次替换，不留下重复音源', async (t) => {
     const harness = createBridgeHarness();
     t.after(harness.cleanup);

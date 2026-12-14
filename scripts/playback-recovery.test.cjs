@@ -80,9 +80,8 @@ function loadModules(clock, stubs = {}) {
 
 function recovery() {
     const clock = virtualClock();
-    const { runPlaybackRecovery, PlaybackStartError, PLAYBACK_BUDGET_MS } = loadModules(clock)(
-        `${trackRoot}/playbackRecovery.ts`,
-    );
+    const { runPlaybackRecovery, PlaybackStartError, PLAYBACK_BUDGET_MS, SOURCE_GROUP_BUDGET_MS } =
+        loadModules(clock)(`${trackRoot}/playbackRecovery.ts`);
     const controller = new AbortController();
     return {
         clock,
@@ -91,6 +90,7 @@ function recovery() {
         run: (options) =>
             runPlaybackRecovery({
                 window: { deadline: PLAYBACK_BUDGET_MS, signal: controller.signal },
+                sourceGroupBudgetMs: SOURCE_GROUP_BUDGET_MS,
                 ...options,
             }),
     };
@@ -546,6 +546,38 @@ test('原源和备源连续不出声，不延长 12 秒总预算；取消后不�
     assert.deepEqual(played, []);
 });
 
+test('主源耗尽当前脚本包 30 秒后进入下一包，当前包无备用平台也不能阻塞下一包', async () => {
+    const current = recovery();
+    const { clock, run } = current;
+    const attempts = [];
+    const result = run({
+        window: { deadline: 90_000, signal: current.controller.signal },
+        primarySourceGroupKey: 'source-a',
+        primary: async () => 'source-a-primary',
+        alternativeGroups: async () => [
+            { key: 'source-a', jobs: [] },
+            { key: 'source-b', jobs: [async () => 'source-b-backup'] },
+        ],
+        play: (source, { signal }) => {
+            attempts.push([source, clock.performance.now()]);
+            if (source === 'source-a-primary')
+                return new Promise((_, reject) => {
+                    signal.addEventListener('abort', () => reject(new Error('primary timeout')), {
+                        once: true,
+                    });
+                });
+            return clock.after(100);
+        },
+    });
+    await clock.advance(30_000);
+    await clock.advance(30_100);
+    assert.equal((await result).source, 'source-b-backup');
+    assert.deepEqual(attempts, [
+        ['source-a-primary', 0],
+        ['source-b-backup', 30_000],
+    ]);
+});
+
 test('拉流网络错误只刷新一次；解码失败与自动播放限制不反复刷新', async () => {
     const { clock, run, PlaybackStartError } = recovery();
     const calls = [];
@@ -605,6 +637,7 @@ function trackPlayer({
     backupPlatform = 'tx',
     prefetchNextAddress = false,
     globals = {},
+    activateSourceGroup,
 } = {}) {
     const clock = { ...virtualClock(), ...globals };
     const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
@@ -638,15 +671,24 @@ function trackPlayer({
         title: '测试歌曲',
         artist: '测试者',
     }));
-    const original = { hash: 'primary', platform: 'tx', supportedMethod: ['getMediaSource'] };
+    const original = {
+        hash: 'primary',
+        sourceHash: 'source-a',
+        platform: 'tx',
+        supportedMethod: ['getMediaSource'],
+    };
     const backup = {
         ...original,
         hash: 'backup',
+        sourceHash: 'source-b',
         platform: backupPlatform,
         supportedMethod: ['getMediaSource', 'search'],
     };
     const trace = [];
     const history = [];
+    let activeSourceHash = 'source-a';
+    let sourceSelectionRevision = 0;
+    const sourceActivations = [];
     const log = (...data) => trace.push(data);
     const media = new EventEmitter();
     let abortPlay;
@@ -732,6 +774,26 @@ function trackPlayer({
             getPluginByHash: (hash) => [original, backup].find((p) => p.hash === hash),
             getSortedSupportedPlugin: () => [original, backup],
             getPluginMeta: () => ({}),
+            getPlugins: () => [original, backup],
+            getActiveSourceHash: () => activeSourceHash,
+            getSourceSelectionRevision: () => sourceSelectionRevision,
+            activateSourceGroup: async (params, options) => {
+                sourceActivations.push({ params, options });
+                if (activateSourceGroup) {
+                    await activateSourceGroup(params, options, {
+                        get activeSourceHash() {
+                            return activeSourceHash;
+                        },
+                        set activeSourceHash(value) {
+                            activeSourceHash = value;
+                            sourceSelectionRevision++;
+                        },
+                    });
+                } else {
+                    activeSourceHash = params.sourceHash;
+                    sourceSelectionRevision++;
+                }
+            },
             callPluginMethod: async ({ method, hash }) => {
                 if (method !== 'search') return null;
                 log('search', hash);
@@ -790,7 +852,25 @@ function trackPlayer({
     player.audioController = media;
     player.lyricManager = { fetchLyric() {}, updatePosition() {} };
     player.bindAudioEvents();
-    return { player, media, clock, values, kv, trace, history, config, PlayerState, ErrorReason };
+    return {
+        player,
+        media,
+        clock,
+        values,
+        kv,
+        trace,
+        history,
+        config,
+        PlayerState,
+        ErrorReason,
+        sourceActivations,
+        get activeSourceHash() {
+            return activeSourceHash;
+        },
+        get sourceSelectionRevision() {
+            return sourceSelectionRevision;
+        },
+    };
 }
 
 test('播放中断网重载原线路，保留断点与音质，真实进度确认后才退出缓冲', async () => {
@@ -995,6 +1075,41 @@ test('备源地址和无进度的 playing 不算成功；进度确认后更新�
         ),
     );
     assert.equal(player.consecutiveErrors, 0);
+});
+
+test('成功进度后保存备源包；暂停令待提交保存的 signal/guard 失效', async () => {
+    let finishActivation;
+    let activationOptions;
+    const activationGate = new Promise((resolve) => {
+        finishActivation = resolve;
+    });
+    const h = trackPlayer({
+        provider: async ({ hash }) =>
+            hash === 'backup'
+                ? { url: 'https://fixture.invalid/backup', quality: 'standard' }
+                : null,
+        activateSourceGroup: async (params, options, state) => {
+            activationOptions = options;
+            await activationGate;
+            if (options?.signal?.aborted || options?.guard?.() === false) return;
+            state.activeSourceHash = params.sourceHash;
+        },
+    });
+    const playing = h.player.playIndex(0);
+    await h.clock.advance(100);
+    assert.equal(h.media.source.url, 'https://fixture.invalid/backup');
+    h.media.go();
+    await playing;
+    await flush();
+    assert.equal(h.sourceActivations.length, 1);
+    assert.equal(h.sourceActivations[0].params.sourceHash, 'source-b');
+    assert.equal(typeof activationOptions?.guard, 'function');
+
+    h.player.pause();
+    assert.equal(activationOptions?.signal?.aborted, true);
+    finishActivation();
+    await flush();
+    assert.equal(h.activeSourceHash, 'source-a');
 });
 
 test('固定跨平台换源，不受旧版失败偏好影响；按目标歌曲 ID 取流并保留队列和历史原曲', async () => {

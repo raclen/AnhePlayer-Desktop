@@ -66,9 +66,10 @@ import {
     PlaybackStartError,
     playbackTimeLeft,
     runPlaybackRecovery,
+    SOURCE_GROUP_BUDGET_MS,
     withinPlaybackWindow,
     type PlaybackRecoveryResult,
-    type PlaybackSourceJob,
+    type PlaybackSourceGroup,
     type PlaybackWindow,
 } from './playbackRecovery';
 import PlayQueue from './playQueue';
@@ -99,6 +100,7 @@ const NEXT_ADDRESS_BUDGET_MS = 3_000;
 const NEXT_ADDRESS_MAX_AGE_MS = 12_000;
 /** 本地 WMA 首播转码独立预算：不占在线源的 8s/12s，切歌/暂停仍可取消。 */
 const WMA_PREPARE_TIMEOUT_MS = 5 * 60_000;
+const SOURCE_RECOVERY_BUDGET_MS = 90_000;
 const wmaDeps = { invoke: tauriInvoke, toAssetUrl: pathToAssetUrl };
 
 interface TrackSource {
@@ -106,6 +108,7 @@ interface TrackSource {
     music: IMusic.IMusicItem;
     provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
     hash?: string;
+    sourceHash?: string;
     alternate?: boolean;
     /** 用户在播放栏手动指定的来源，区别于失败后的自动换源 */
     manual?: boolean;
@@ -133,6 +136,9 @@ interface PlaybackTask extends PlaybackWindow {
     /** 切音质还在取地址时，旧线路的故障仍由正常恢复流程处理。 */
     watchingPreviousSource?: boolean;
     autoAdvanceAt?: number;
+    defaultSourceHash: string;
+    defaultSourceRevision: number;
+    sourceCommitToken: number;
 }
 
 /** Rust local_parse_meta 的返回结构（camelCase） */
@@ -326,6 +332,8 @@ class TrackPlayer {
     private readonly MAX_CONSECUTIVE_ERRORS = 3;
     private playbackActionId = 0;
     private playbackTask: PlaybackTask | null = null;
+    private sourceCommitToken = 0;
+    private pendingSourceCommit: { task: PlaybackTask; controller: AbortController } | null = null;
     private restoreController: AbortController | null = null;
     private activeSource: TrackSource | null = null;
     private announcedSource: TrackSource | null = null;
@@ -613,6 +621,8 @@ class TrackPlayer {
 
     seekTo(seconds: number): void {
         if (isRadioMedia(store.get(currentMusicAtom)) || !Number.isFinite(seconds)) return;
+        this.sourceCommitToken++;
+        this.cancelPendingSourceCommit();
         this.cancelNextAddress();
         const position = Math.max(0, seconds);
         if (this.playbackTask) this.playbackTask.seekPosition = position;
@@ -1133,22 +1143,34 @@ class TrackPlayer {
         this.cancelPlaybackTask();
         const startedAt = performance.now();
         const controller = new AbortController();
+        const sourceCommitToken = ++this.sourceCommitToken;
+        const defaultSourceHash = pluginManager.getActiveSourceHash();
         return (this.playbackTask = {
             id: ++this.playbackActionId,
             startedAt,
             deadline: deadline ?? startedAt + PLAYBACK_BUDGET_MS,
             controller,
             signal: controller.signal,
+            defaultSourceHash,
+            defaultSourceRevision: pluginManager.getSourceSelectionRevision(),
+            sourceCommitToken,
         });
     }
 
     private cancelPlaybackTask(): void {
         this.cancelNextAddress();
+        this.cancelPendingSourceCommit();
         const task = this.playbackTask;
         this.playbackTask = null;
         task?.controller.abort();
         this.restoreController?.abort();
         this.restoreController = null;
+    }
+
+    private cancelPendingSourceCommit(): void {
+        const pending = this.pendingSourceCommit;
+        this.pendingSourceCommit = null;
+        pending?.controller.abort();
     }
 
     private isPlaybackTaskActive(task: PlaybackTask, music: IMusicItemSlim): boolean {
@@ -1280,6 +1302,10 @@ class TrackPlayer {
             options.failure?.source.requestedQuality ??
             this.getRequestedQuality();
         const isLive = isRadioMedia(track);
+        if (!options.failure && !isLive && track.platform !== LOCAL_PLUGIN_NAME) {
+            // 普通在线歌曲固定 90 秒总窗口；后续 source group 只能在此窗口内切换。
+            task.deadline = task.startedAt + SOURCE_RECOVERY_BUDGET_MS;
+        }
         const failedHashes = new Set<string>();
         let rawMusic: Promise<IMusic.IMusicItem> | undefined;
         let originalMusic = this.playQueue.getRawItem(track) ?? (track as IMusic.IMusicItem);
@@ -1316,7 +1342,12 @@ class TrackPlayer {
             options.reuse?.provider === 'local-wma' ||
             options.failure?.source.provider === 'local-wma';
         // 普通歌曲固定换源恢复，不再读取旧版播放失败偏好；电台和本地 WMA 保留独立处理。
-        const shouldRecover = !isLive && !isWma;
+        const shouldRecover =
+            !isLive &&
+            !isWma &&
+            track.platform !== LOCAL_PLUGIN_NAME &&
+            options.reuse?.provider !== 'downloaded' &&
+            options.failure?.source.provider !== 'downloaded';
         let preparedSourceHandedOff = false;
         if (preparedWma) {
             // 转码耗时不计入起播预算，转码完成后重新给媒体起播留足时间。
@@ -1339,13 +1370,19 @@ class TrackPlayer {
                       });
                   },
             failure: options.failure,
-            alternatives: shouldRecover
+            alternativeGroups: shouldRecover
                 ? async (stage) => {
+                      if (this.activeSource?.provider === 'downloaded') return [];
                       const music = await loadTrack();
                       throwIfLxCancelled(stage.signal);
-                      return this.alternativeSources(music, task, canTry);
+                      return this.alternativeSourceGroups(music, task, canTry, initialHash);
                   }
                 : undefined,
+            primarySourceGroupKey: shouldRecover
+                ? (pluginManager.getPluginByHash(initialHash ?? '')?.sourceHash ??
+                  pluginManager.getActiveSourceHash())
+                : undefined,
+            sourceGroupBudgetMs: SOURCE_GROUP_BUDGET_MS,
             refresh: shouldRecover
                 ? (source, stage) => this.refreshTrackSource(source, stage, task.id)
                 : undefined,
@@ -1406,6 +1443,7 @@ class TrackPlayer {
                     actionId: task.id,
                     provider: source.provider,
                     hash: source.hash,
+                    sourceHash: source.sourceHash,
                     alternate: source.alternate === true,
                     elapsedMs: Math.round(performance.now() - task.startedAt),
                 });
@@ -1432,6 +1470,7 @@ class TrackPlayer {
         if (result.status === 'playing') {
             result.source.requestedQuality = requestedQuality;
             this.commitTrackSource(result.source, track, task);
+            this.persistSuccessfulSourceGroup(result.source, track, task);
             if (!this.historyPending && (options.reuse || options.failure)) return;
             const music = isSameMedia(result.source.music, track)
                 ? result.source.music
@@ -1507,6 +1546,78 @@ class TrackPlayer {
         });
     }
 
+    /** 起播和进度确认已经完成后，才把成功脚本包设为默认；保存失败不影响当前音频。 */
+    private persistSuccessfulSourceGroup(
+        source: TrackSource,
+        track: IMusicItemSlim,
+        task: PlaybackTask,
+    ): void {
+        if (source.provider !== 'plugin' || !source.sourceHash) return;
+        if (
+            this.playbackActionId !== task.id ||
+            !this.isCurrentMusic(track) ||
+            pluginManager.getActiveSourceHash() !== task.defaultSourceHash ||
+            pluginManager.getSourceSelectionRevision() !== task.defaultSourceRevision ||
+            this.sourceCommitToken !== task.sourceCommitToken
+        ) {
+            logPlayback('source-default-save-skipped', {
+                actionId: task.id,
+                sourceHash: source.sourceHash,
+                stage: 'default-save',
+                reason: 'selection-changed',
+            });
+            return;
+        }
+        logPlayback('source-default-save-start', {
+            actionId: task.id,
+            sourceHash: source.sourceHash,
+            stage: 'default-save',
+        });
+        // 播放恢复结束会 abort 原 task；默认源提交使用独立取消信号。
+        this.cancelPendingSourceCommit();
+        const controller = new AbortController();
+        this.pendingSourceCommit = { task, controller };
+        const isCurrent = () =>
+            !controller.signal.aborted &&
+            this.playbackActionId === task.id &&
+            this.sourceCommitToken === task.sourceCommitToken &&
+            this.isCurrentMusic(track) &&
+            pluginManager.getActiveSourceHash() === task.defaultSourceHash &&
+            pluginManager.getSourceSelectionRevision() === task.defaultSourceRevision;
+        void pluginManager
+            .activateSourceGroup(
+                {
+                    sourceHash: source.sourceHash,
+                    expectedActiveSourceHash: task.defaultSourceHash,
+                    expectedSelectionEpoch: task.defaultSourceRevision,
+                },
+                { signal: controller.signal, guard: isCurrent },
+            )
+            .then(() => {
+                logPlayback('source-default-save-success', {
+                    actionId: task.id,
+                    sourceHash: source.sourceHash,
+                    stage: 'default-save',
+                });
+            })
+            .catch((error) => {
+                logPlayback(
+                    'source-default-save-failed',
+                    {
+                        actionId: task.id,
+                        sourceHash: source.sourceHash,
+                        stage: 'default-save',
+                        failure: describeLxFailure(error),
+                    },
+                    LogLevel.Warn,
+                );
+            })
+            .finally(() => {
+                if (this.pendingSourceCommit?.controller === controller)
+                    this.pendingSourceCommit = null;
+            });
+    }
+
     private finishPlaybackFailure(
         task: PlaybackTask,
         track: IMusicItemSlim,
@@ -1577,16 +1688,17 @@ class TrackPlayer {
         }
     }
 
-    private alternativeSources(
+    private alternativeSourceGroups(
         music: IMusic.IMusicItem,
         task: PlaybackTask,
         canTry: (hash: string) => boolean,
-    ): PlaybackSourceJob<TrackSource>[] {
+        primaryHash?: string,
+    ): PlaybackSourceGroup<TrackSource>[] {
         const original = pluginManager.getPluginByPlatform(music.platform);
         const sameCatalog = (plugin: IPlugin.IPluginDelegate) =>
             canReuseMusicId(music.platform, plugin, original);
-        return pluginManager
-            .getSortedSupportedPlugin('getMediaSource')
+        const candidates = pluginManager
+            .getSortedSupportedPlugin('getMediaSource', false)
             .filter(
                 (plugin) =>
                     plugin.platform !== LOCAL_PLUGIN_NAME &&
@@ -1596,13 +1708,46 @@ class TrackPlayer {
                             (!plugin.supportedSearchType ||
                                 plugin.supportedSearchType.includes('music')))),
             )
-            .sort((left, right) => Number(sameCatalog(right)) - Number(sameCatalog(left)))
-            .map((plugin) => async (window) => {
+            .sort((left, right) => Number(sameCatalog(right)) - Number(sameCatalog(left)));
+        const primarySourceHash =
+            pluginManager.getPluginByHash(primaryHash ?? '')?.sourceHash ??
+            pluginManager.getActiveSourceHash();
+        const groups = new Map<string, IPlugin.IPluginDelegate[]>();
+        for (const plugin of candidates) {
+            const sourceHash = plugin.sourceHash ?? plugin.hash;
+            const group = groups.get(sourceHash) ?? [];
+            group.push(plugin);
+            groups.set(sourceHash, group);
+        }
+        const orderedGroups = [...groups.entries()].sort(([left], [right]) => {
+            if (left === primarySourceHash) return -1;
+            if (right === primarySourceHash) return 1;
+            const leftOrder = Math.min(
+                ...groups
+                    .get(left)!
+                    .map((plugin) => pluginManager.getPluginMeta()[plugin.hash]?.order ?? 999999),
+            );
+            const rightOrder = Math.min(
+                ...groups
+                    .get(right)!
+                    .map((plugin) => pluginManager.getPluginMeta()[plugin.hash]?.order ?? 999999),
+            );
+            return leftOrder - rightOrder || left.localeCompare(right);
+        });
+        // 即使当前脚本没有其它平台，也保留空组作为已消耗的 30 秒锚点。
+        if (primarySourceHash && !groups.has(primarySourceHash)) {
+            orderedGroups.unshift([primarySourceHash, []]);
+        }
+        return orderedGroups.map(([sourceHash, plugins]) => ({
+            key: sourceHash,
+            jobs: plugins.map((plugin) => async (window) => {
                 if (!canTry(plugin.hash)) return null;
                 const startedAt = performance.now();
                 logPlayback('retry-start', {
                     actionId: task.id,
                     hash: plugin.hash,
+                    sourceHash,
+                    stage: 'resolve',
                     sameCatalog: sameCatalog(plugin),
                 });
                 try {
@@ -1631,6 +1776,8 @@ class TrackPlayer {
                     logPlayback('retry-source-ready', {
                         actionId: task.id,
                         hash: plugin.hash,
+                        sourceHash,
+                        stage: 'resolve',
                         elapsedMs: Math.round(performance.now() - startedAt),
                     });
                     return { ...source, alternate: true };
@@ -1641,6 +1788,8 @@ class TrackPlayer {
                             {
                                 actionId: task.id,
                                 hash: plugin.hash,
+                                sourceHash,
+                                stage: 'resolve',
                                 failure: describeLxFailure(error),
                                 elapsedMs: Math.round(performance.now() - startedAt),
                             },
@@ -1648,7 +1797,8 @@ class TrackPlayer {
                         );
                     return null;
                 }
-            });
+            }),
+        }));
     }
 
     /** 手动换源取流：跨平台先按目标目录匹配同一首歌，匹配不到就放弃。 */
@@ -2124,6 +2274,10 @@ class TrackPlayer {
             music: sourceMusic ?? music,
             provider: 'plugin',
             hash: resolvedPluginHash ?? hash,
+            sourceHash:
+                pluginManager.getPluginByHash(resolvedPluginHash ?? hash)?.sourceHash ??
+                resolvedPluginHash ??
+                hash,
             requestedQuality: quality,
         };
     }

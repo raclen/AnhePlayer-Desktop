@@ -232,6 +232,258 @@ test('网易云自定义音源无结果或失败时，不把官方外链当成�
     ]);
 });
 
+const musicInfoSnapshotHandler = `({ info: { musicInfo } }) => new Promise((resolve, reject) => {
+    lx.request('https://fixture.invalid/music-info', { method: 'POST', body: musicInfo },
+        (error, response) => error ? reject(error) : resolve(response.body.url));
+})`;
+
+async function snapshotMusicInfo(worker, track, id = 'play') {
+    worker.invoke(id, 'getMediaSource', [track, 'standard']);
+    await flush();
+    const request = worker.requests().at(-1);
+    assert.equal(request?.payload.url, 'https://fixture.invalid/music-info');
+    worker.respondTo(request, 200, { url: 'https://fixture.invalid/audio' });
+    await flush();
+    assert.equal(worker.replies(id)[0].result.url, 'https://fixture.invalid/audio');
+    return request.payload.body;
+}
+
+test('洛雪请求不泄漏内部 id，平铺专辑使聚合脚本使用原 ID 和首选搜索词', async () => {
+    const worker = await bootWorker(
+        `({ info: { musicInfo: mi } }) => new Promise((resolve, reject) => {
+            const clean = value => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+            lx.request('https://fixture.invalid/resolve', { method: 'POST', body: {
+                id: mi.id || mi.songmid,
+                keyword: clean(mi.name + (mi.albumName || mi.singer)),
+                albumId: mi.albumId,
+            } }, (error, response) => error ? reject(error) : resolve(response.body.url));
+        })`,
+        'wy',
+    );
+    const track = {
+        id: 'wy_27681762',
+        platform: 'wy',
+        title: 'Cry For Me',
+        artist: 'Michita',
+        songmid: '27681762',
+        albumName: '',
+        meta: { albumName: 'Pureness', albumId: '2560123' },
+    };
+    const before = structuredClone(track);
+    worker.invoke('play', 'getMediaSource', [track, 'standard']);
+    await flush();
+    const [request] = worker.requests();
+    worker.respondTo(request, 200, { url: 'https://fixture.invalid/audio' });
+    await flush();
+    assert.deepEqual(request.payload.body, {
+        id: '27681762',
+        keyword: 'cryformepureness',
+        albumId: '2560123',
+    });
+    assert.equal(worker.replies('play')[0].result.url, 'https://fixture.invalid/audio');
+    assert.deepEqual(track, before, '脚本适配不能改写曲库/队列里的歌曲');
+});
+
+for (const [source, meta, expected] of [
+    ['wy', { songId: '27681762' }, { songmid: '27681762' }],
+    [
+        'tx',
+        { songId: 'song-mid', id: 123, strMediaMid: 'file-mid' },
+        { songmid: 'song-mid', songId: 123, strMediaMid: 'file-mid' },
+    ],
+    [
+        'kg',
+        { songId: 'audio-id', hash: '0123456789abcdef0123456789abcdef', albumAudioId: 456 },
+        { hash: '0123456789abcdef0123456789abcdef', albumAudioId: 456 },
+    ],
+    ['kw', { songId: '12345' }, { songmid: '12345' }],
+    [
+        'mg',
+        { songId: 'song-123', copyrightId: 'copyright-456' },
+        { songmid: 'song-123', copyrightId: 'copyright-456' },
+    ],
+]) {
+    test(`${source} 的 v2 meta 补齐脚本字段，内部列表 ID 不抢占平台标识`, async () => {
+        const worker = await bootWorker(musicInfoSnapshotHandler, source);
+        const track = {
+            id: `${source}_internal-row`,
+            platform: source,
+            title: '歌曲',
+            artist: '歌手',
+            meta: {
+                ...meta,
+                albumName: '专辑',
+                albumId: 'album-id',
+                picUrl: 'https://fixture.invalid/cover',
+                qualitys: [{ type: '320k' }],
+                _qualitys: { '320k': { size: '1 MB' } },
+            },
+        };
+        const before = structuredClone(track);
+        const info = await snapshotMusicInfo(worker, track);
+        assert.equal(Object.hasOwn(info, 'id'), false);
+        for (const [key, value] of Object.entries(expected)) assert.equal(info[key], value);
+        assert.equal(info.albumName, '专辑');
+        assert.equal(info.albumId, 'album-id');
+        assert.equal(info.img, track.meta.picUrl);
+        assert.deepEqual(info.types, track.meta.qualitys);
+        assert.deepEqual(info._types, track.meta._qualitys);
+        assert.deepEqual(track, before);
+    });
+}
+
+test('洛雪平铺字段优先，raw 专辑可补齐且大整数 ID 不转为 Number', async () => {
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'wy');
+    const songmid = '9007199254740993123';
+    const track = {
+        id: `wy_${songmid}`,
+        platform: 'wy',
+        title: '歌曲',
+        artist: '歌手',
+        songmid,
+        album: '专辑',
+        albumName: '首选专辑',
+        albumId: 'first-album',
+        raw: { id: songmid, album: { id: 'raw-album', name: '原始专辑' } },
+        meta: { songId: 'wrong-id', albumName: '备用专辑', albumId: 'backup-album' },
+    };
+    const info = await snapshotMusicInfo(worker, track);
+    assert.equal(info.songmid, songmid);
+    assert.equal(info.albumName, '首选专辑');
+    assert.equal(info.albumId, 'first-album');
+    const rawInfo = await snapshotMusicInfo(
+        worker,
+        {
+            id: `wy_${songmid}`,
+            platform: 'wy',
+            title: '歌曲',
+            artist: '歌手',
+            album: '专辑',
+            raw: track.raw,
+        },
+        'raw',
+    );
+    assert.equal(rawInfo.songmid, songmid);
+    assert.equal(rawInfo.albumId, 'raw-album');
+});
+
+test('洛雪文件导入与 QQ 账号 DTO 经过同一脚本边界，保留各自平台 ID', async () => {
+    const load = createLoader();
+    const { readLxPlaylists } = load('infra/musicSheet/common/lxPlaylist');
+    const { normalizeQqSong } = load('infra/qqAccount/common/normalize');
+    const rows = [
+        { source: 'wy', meta: { songId: '27681762' } },
+        { source: 'tx', meta: { songId: 'song-mid', id: 123, strMediaMid: 'file-mid' } },
+        { source: 'kg', meta: { hash: '0123456789abcdef0123456789abcdef' } },
+        { source: 'kw', meta: { songId: '12345' } },
+        { source: 'mg', meta: { songId: 'song-123', copyrightId: 'copyright-456' } },
+    ];
+    const [playlist] = await readLxPlaylists(
+        new Blob([
+            JSON.stringify({
+                type: 'playListPart_v2',
+                data: {
+                    name: '测试歌单',
+                    list: rows.map((row) => ({
+                        ...row,
+                        id: `${row.source}_list-id`,
+                        name: '歌曲',
+                        singer: '歌手',
+                        interval: '03:20',
+                        meta: { ...row.meta, albumName: '专辑', albumId: 'album-id' },
+                    })),
+                },
+            }),
+        ]),
+    );
+    assert.equal(playlist.musicItems.length, rows.length);
+    for (const track of playlist.musicItems) {
+        const worker = await bootWorker(musicInfoSnapshotHandler, track.source);
+        const before = structuredClone(track);
+        const info = await snapshotMusicInfo(worker, track);
+        assert.equal(Object.hasOwn(info, 'id'), false);
+        if (track.source === 'kg') assert.equal(info.hash, track.id);
+        else assert.equal(info.songmid, track.songmid ?? track.id);
+        assert.equal(info.albumName, '专辑');
+        assert.deepEqual(track, before);
+    }
+    const accountTrack = normalizeQqSong({
+        songmid: 'account-mid',
+        songId: 789,
+        file: { media_mid: 'account-file-mid' },
+        title: '歌曲',
+        albumName: '账号专辑',
+    });
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'tx');
+    const info = await snapshotMusicInfo(worker, accountTrack);
+    assert.equal(Object.hasOwn(info, 'id'), false);
+    assert.deepEqual(
+        [info.songmid, info.songId, info.strMediaMid, info.albumName],
+        ['account-mid', 789, 'account-file-mid', '账号专辑'],
+    );
+});
+
+test('网易云账号每日推荐的原平台 ID 和专辑进入脚本，不更改账号 DTO', async () => {
+    const { createNeteaseCore } = createLoader({
+        './weapi': { buildWeapiBody: async (data) => JSON.stringify(data) },
+    })('infra/neteaseAccount/common/core');
+    const core = createNeteaseCore({
+        getSession: async () => ({ loggedIn: true, sessionId: 'fixture-session', csrf: '' }),
+        request: async (_method, endpoint) =>
+            endpoint === '/weapi/w/nuser/account/get'
+                ? { code: 200, profile: { userId: 1 } }
+                : {
+                      code: 200,
+                      data: {
+                          dailySongs: [
+                              {
+                                  id: 27681762,
+                                  name: 'Cry For Me',
+                                  ar: [{ name: 'Michita' }],
+                                  al: { name: 'Pureness' },
+                                  dt: 200000,
+                              },
+                          ],
+                      },
+                  },
+    });
+    await core.getProfile();
+    const [track] = await core.getDailyRecommendSongs('fixture-session');
+    const before = structuredClone(track);
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'wy');
+    const info = await snapshotMusicInfo(worker, track);
+    assert.equal(Object.hasOwn(info, 'id'), false);
+    assert.equal(info.songmid, '27681762');
+    assert.equal(info.albumName, 'Pureness');
+    assert.deepEqual(track, before);
+});
+
+test('汽水扩展仍收到原始 track 的 id 与目录字段，大整数和入库模型不变', async () => {
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'qs');
+    const id = '7421906048496879923';
+    const track = {
+        id,
+        platform: 'qs',
+        title: '歌曲',
+        artist: '歌手',
+        songmid: id,
+        raw: {
+            id,
+            name: '歌曲',
+            artists: [{ id: 'artist-id', name: '歌手' }],
+            album: { id: 'album-id', name: '专辑' },
+            vid: 'video-id',
+        },
+    };
+    const before = structuredClone(track);
+    const info = await snapshotMusicInfo(worker, track);
+    assert.equal(info.id, id);
+    assert.equal(info.songmid, id);
+    assert.deepEqual(info.artists, track.raw.artists);
+    assert.equal(info.vid, 'video-id');
+    assert.deepEqual(track, before);
+});
+
 const qqSheetId = 12345678901;
 const qqPage = (songlist, total, hasmore, overrides = {}) => ({
     code: 0,
@@ -251,8 +503,9 @@ const qqPage = (songlist, total, hasmore, overrides = {}) => ({
 test('QQ 分享链接读取所有分页，按原始条数翻页并保留洛雪取流字段', async () => {
     const worker = await bootWorker(
         `({ info: { musicInfo } }) => {
-        if (musicInfo.songmid !== 'track-A' || musicInfo.songId !== 21 ||
-            musicInfo.strMediaMid !== 'media-A' || musicInfo.singer !== '甲 / 乙') {
+        if ('id' in musicInfo || musicInfo.songmid !== 'track-A' || musicInfo.songId !== 21 ||
+            musicInfo.strMediaMid !== 'media-A' || musicInfo.singer !== '甲 / 乙' ||
+            musicInfo.albumName !== '专辑 A' || musicInfo.albumId !== 11) {
             throw new Error('QQ 曲目信息错误');
         }
         return 'https://fixture.invalid/audio';
@@ -437,7 +690,7 @@ test('QQ 歌单详情区分不可公开读取、有效空歌单和不完整响�
 test('QQ 搜索保留独立的歌曲 MID 和文件 MID，不把错误页当作空结果', async () => {
     const worker = await bootWorker(
         `({ info: { musicInfo } }) => {
-        if (musicInfo.songmid !== 'song-mid' || musicInfo.strMediaMid !== 'file-mid' || musicInfo.songId !== 123) {
+        if ('id' in musicInfo || musicInfo.songmid !== 'song-mid' || musicInfo.strMediaMid !== 'file-mid' || musicInfo.songId !== 123) {
             throw new Error('QQ 搜索字段映射不正确');
         }
         return 'https://fixture.invalid/audio';

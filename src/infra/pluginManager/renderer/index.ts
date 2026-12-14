@@ -15,6 +15,7 @@ import type {
     IGetMediaSourceResult,
     IPluginLoadFailure,
     IPluginMetaAll,
+    IActivateSourceGroupParams,
 } from '@appTypes/infra/pluginManager';
 import { QUALITY_KEYS, LOCAL_PLUGIN_HASH } from '@common/constant';
 import i18n from '@infra/i18n/renderer';
@@ -58,6 +59,8 @@ interface IMod {
     getPluginLoadFailures(): Promise<IPluginLoadFailure[]>;
     retryLoadPlugin(fileId: string): Promise<boolean>;
     setActiveSourceHash?(sourceHash: string): Promise<void>;
+    activateSourceGroup?(params: IActivateSourceGroupParams): Promise<void>;
+    getSourceSelectionRevision?(): number;
     getActiveSourceHash?(): Promise<string>;
     setPluginMeta(hash: string, meta: Partial<IPlugin.IPluginMeta>): Promise<void>;
     batchSetPluginMeta(
@@ -277,11 +280,61 @@ function getPluginByPlatform(platform: string): IPlugin.IPluginDelegate | undefi
 
 /** 设置当前激活的音源源文件哈希 */
 async function setActiveSourceHash(sourceHash: string): Promise<void> {
+    const previous = store.get(activeSourceHashAtom);
     store.set(activeSourceHashAtom, sourceHash);
-    if (mod.setActiveSourceHash) {
-        await mod.setActiveSourceHash(sourceHash);
+    try {
+        if (mod.setActiveSourceHash) {
+            await mod.setActiveSourceHash(sourceHash);
+        }
+    } catch (error) {
+        store.set(activeSourceHashAtom, previous);
+        throw error;
     }
 }
+
+async function activateSourceGroup(
+    params: IActivateSourceGroupParams,
+    options?: { signal?: AbortSignal; guard?: () => boolean },
+): Promise<void> {
+    const signal = options?.signal ?? params.signal;
+    const assertCurrent = () => {
+        if (signal?.aborted || options?.guard?.() === false)
+            throw new Error('Source default save cancelled');
+    };
+    assertCurrent();
+    const previousActive = store.get(activeSourceHashAtom);
+    const previousMeta = store.get(pluginMetaAtom);
+    if (!mod.activateSourceGroup) {
+        throw new Error('Conditional source activation is unavailable');
+    }
+    try {
+        await mod.activateSourceGroup({ ...params, signal });
+        const plugins = store.get(pluginsAtom);
+        const nextMeta = { ...previousMeta };
+        for (const plugin of plugins) {
+            if (!plugin.sourceHash) continue;
+            nextMeta[plugin.hash] = {
+                ...nextMeta[plugin.hash],
+                enabled: plugin.sourceHash === params.sourceHash,
+            };
+        }
+        store.set(pluginMetaAtom, nextMeta);
+        store.set(activeSourceHashAtom, params.sourceHash);
+    } catch (error) {
+        // 期间主人已经手动换源时，旧请求不能用旧 atom 快照覆盖新选择。
+        if (getSourceSelectionRevision() === params.expectedSelectionEpoch) {
+            store.set(activeSourceHashAtom, previousActive);
+            store.set(pluginMetaAtom, previousMeta);
+        }
+        throw error;
+    }
+}
+
+function getSourceSelectionRevision(): number {
+    return mod.getSourceSelectionRevision?.() ?? 0;
+}
+
+const getSourceSelectionEpoch = getSourceSelectionRevision;
 
 /** 获取当前激活的音源源文件哈希 */
 function getActiveSourceHash(): string {
@@ -721,6 +774,9 @@ const pluginManager = {
     rollbackPlugin,
     updateAllPlugins,
     setActiveSourceHash,
+    activateSourceGroup,
+    getSourceSelectionRevision,
+    getSourceSelectionEpoch,
     getActiveSourceHash,
     setPluginMeta,
     batchSetPluginMeta,

@@ -376,7 +376,17 @@ class DownloadStore {
         const pluginMod = (window as any)[PLUGIN_KEY];
         if (!pluginMod) throw new Error('插件系统不可用');
         const plugins = (await pluginMod.getAllPlugins()) as IPlugin.IPluginDelegate[];
-        const plugin = plugins.find((p) => matchesPluginPlatform(p, musicItem.platform));
+        const activeSourceHash = (await pluginMod.getActiveSourceHash?.()) ?? '';
+        const pluginMeta = (await pluginMod.getAllPluginMeta?.()) ?? {};
+        const matching = plugins.filter(
+            (p) =>
+                p.supportedMethod?.includes('getMediaSource') &&
+                matchesPluginPlatform(p, musicItem.platform),
+        );
+        const plugin =
+            matching.find((p) => p.sourceHash === activeSourceHash) ??
+            matching.find((p) => pluginMeta[p.hash]?.enabled !== false) ??
+            matching[0];
         if (!plugin) throw new Error(`未找到平台插件：${musicItem.platform}`);
         return (await pluginMod.getMediaSource({
             hash: plugin.hash,

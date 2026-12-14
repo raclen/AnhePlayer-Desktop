@@ -230,6 +230,9 @@ class TauriPluginManagerService {
     /** 串行化所有会改写插件文件、meta、回退清单或激活音源的路径。 */
     private mutationQueue: Promise<void> = Promise.resolve();
 
+    /** 音源选择代数单调递增，防止 A→B→A 复用旧播放任务。 */
+    private sourceSelectionEpoch = 0;
+
     /** 插件目录路径 */
     private pluginBasePath = '';
 
@@ -266,6 +269,7 @@ class TauriPluginManagerService {
     }
 
     public async retryLoadPlugin(fileId: string): Promise<boolean> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(async () => {
             await this.pluginsReadyPromise;
             // 只接受启动扫描实际发现的失败项，不接受任意路径，也不切换当前音源。
@@ -655,6 +659,7 @@ class TauriPluginManagerService {
 
     /** 安装洛雪插件：支持 URL（http/https）或本地 .js 文件 */
     public async installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.installPluginInternal(urlOrPath));
     }
 
@@ -693,6 +698,7 @@ class TauriPluginManagerService {
     public async installPluginFromCode(
         code: string,
     ): Promise<{ success: boolean; message?: string }> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.installPluginFromCodeInternal(code));
     }
 
@@ -798,6 +804,7 @@ class TauriPluginManagerService {
     public async uninstallPlugin(
         hashOrSourceHash: string,
     ): Promise<{ success: boolean; message?: string }> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.uninstallPluginInternal(hashOrSourceHash));
     }
 
@@ -864,6 +871,7 @@ class TauriPluginManagerService {
 
     /** 更新单个插件：先下载验证新版本，成功后再替换旧版本 */
     public async updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.updatePluginInternal(hash));
     }
 
@@ -1025,6 +1033,7 @@ class TauriPluginManagerService {
     public async rollbackPlugin(
         sourceHash: string,
     ): Promise<{ success: boolean; message?: string; version?: string }> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.rollbackPluginInternal(sourceHash));
     }
 
@@ -1454,6 +1463,7 @@ class TauriPluginManagerService {
 
     /** 设置插件 meta */
     public async setPluginMeta(hash: string, meta: Partial<IPlugin.IPluginMeta>): Promise<void> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.setPluginMetaInternal(hash, meta));
     }
 
@@ -1477,6 +1487,7 @@ class TauriPluginManagerService {
     public async batchSetPluginMeta(
         updates: Array<{ hash: string; meta: Partial<IPlugin.IPluginMeta> }>,
     ): Promise<void> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.batchSetPluginMetaInternal(updates));
     }
 
@@ -1935,7 +1946,77 @@ class TauriPluginManagerService {
 
     /** 设置当前激活的音源源文件哈希 */
     public async setActiveSourceHash(sourceHash: string): Promise<void> {
+        this.sourceSelectionEpoch++;
         return this.runMutation(() => this.setActiveSourceHashInternal(sourceHash));
+    }
+
+    /** 播放确认后的默认音源提交：激活哈希与整包 enabled 必须一次性落盘。 */
+    public async activateSourceGroup(params: {
+        sourceHash: string;
+        expectedActiveSourceHash: string;
+        expectedSelectionEpoch: number;
+        signal?: AbortSignal;
+    }): Promise<void> {
+        return this.runMutation(async () => {
+            await this.pluginsReadyPromise;
+            const assertNotCancelled = () => {
+                if (params.signal?.aborted) throw new Error('Source default save cancelled');
+                if (this.sourceSelectionEpoch !== params.expectedSelectionEpoch)
+                    throw new Error('Source selection changed while playback was recovering');
+            };
+            assertNotCancelled();
+            const currentActive =
+                (globalThis as any).__anheActiveSourceHash ??
+                (await this.getConfigByKey('plugin.activeSourceHash')) ??
+                '';
+            if (currentActive !== params.expectedActiveSourceHash) {
+                throw new Error('Active source changed while playback was recovering');
+            }
+            if (this.sourceSelectionEpoch !== params.expectedSelectionEpoch) {
+                throw new Error('Source selection changed while playback was recovering');
+            }
+            const target = this.getPluginsBySourceHash(params.sourceHash).filter(
+                (plugin) => !this.isBuiltinPlugin(plugin),
+            );
+            assertNotCancelled();
+            if (!target.length) throw new Error('Source group is no longer available');
+
+            const previousMeta = this.pluginMeta;
+            const previousActive = currentActive;
+            const nextMeta = { ...previousMeta };
+            for (const plugin of this.plugins.values()) {
+                if (this.isBuiltinPlugin(plugin)) continue;
+                nextMeta[plugin.hash] = {
+                    ...nextMeta[plugin.hash],
+                    enabled: plugin.sourceHash === params.sourceHash,
+                };
+            }
+
+            let metaWritten = false;
+            let configWritten = false;
+            try {
+                await this.writeMetaOrThrow(nextMeta);
+                metaWritten = true;
+                assertNotCancelled();
+                await this.setConfigByKeyOrThrow('plugin.activeSourceHash', params.sourceHash);
+                configWritten = true;
+                assertNotCancelled();
+                this.pluginMeta = nextMeta;
+                (globalThis as any).__anheActiveSourceHash = params.sourceHash;
+                this.sourceSelectionEpoch++;
+                this.onPluginListChanged();
+            } catch (error) {
+                if (metaWritten) await this.writeMetaOrThrow(previousMeta).catch(() => {});
+                if (configWritten)
+                    await this.setConfigByKeyOrThrow(
+                        'plugin.activeSourceHash',
+                        previousActive,
+                    ).catch(() => {});
+                (globalThis as any).__anheActiveSourceHash = previousActive;
+                this.pluginMeta = previousMeta;
+                throw error;
+            }
+        });
     }
 
     private async setActiveSourceHashInternal(sourceHash: string): Promise<void> {
@@ -1958,6 +2039,10 @@ class TauriPluginManagerService {
             ''
         );
     }
+
+    public getSourceSelectionRevision(): number {
+        return this.sourceSelectionEpoch;
+    }
 }
 
 // ─── 注册 ───
@@ -1978,7 +2063,14 @@ export function registerTauriPluginManagerBridge(): void {
         getPluginLoadFailures: () => service.getPluginLoadFailures(),
         retryLoadPlugin: (fileId: string) => service.retryLoadPlugin(fileId),
         setActiveSourceHash: (sourceHash: string) => service.setActiveSourceHash(sourceHash),
+        activateSourceGroup: (params: {
+            sourceHash: string;
+            expectedActiveSourceHash: string;
+            expectedSelectionEpoch: number;
+            signal?: AbortSignal;
+        }) => service.activateSourceGroup(params),
         getActiveSourceHash: () => service.getActiveSourceHash(),
+        getSourceSelectionRevision: () => service.getSourceSelectionRevision(),
         setPluginMeta: (hash: string, meta: Partial<IPlugin.IPluginMeta>) =>
             service.setPluginMeta(hash, meta),
         batchSetPluginMeta: (

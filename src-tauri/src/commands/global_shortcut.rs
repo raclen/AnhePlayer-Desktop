@@ -86,13 +86,14 @@ fn parse_binding(value: &Value) -> Result<(String, Shortcut), &'static str> {
         original.push(part);
         let token = match part.to_ascii_lowercase().as_str() {
             " " => "Space",
-            "win" | "windows" => "Meta",
+            // global-hotkey 只识别 Super/Cmd，不接受前端使用的 Meta/Win 别名。
+            "win" | "windows" | "meta" => "Super",
             "return" => "Enter",
             "esc" => "Escape",
             "del" => "Delete",
             "+" | "plus" => "Equal",
-            "mediatracknext" => "MediaNextTrack",
-            "mediatrackprevious" => "MediaPreviousTrack",
+            "mediatracknext" | "medianexttrack" => "MediaTrackNext",
+            "mediatrackprevious" | "mediaprevioustrack" => "MediaTrackPrevious",
             "audiovolumeup" => "AudioVolumeUp",
             "audiovolumedown" => "AudioVolumeDown",
             "audiovolumemute" => "AudioVolumeMute",
@@ -516,6 +517,8 @@ mod tests {
         for keys in [
             json!(["F8"]),
             json!(["MediaPlayPause"]),
+            json!(["MediaTrackNext"]),
+            json!(["MediaTrackPrevious"]),
             json!(["Ctrl", "P"]),
             json!(["Meta", "P"]),
             json!(["Alt", "ArrowUp"]),
@@ -533,8 +536,20 @@ mod tests {
         let (_, ctrl) = parse_binding(&json!(["Control", "P"])).unwrap();
         let (_, meta) = parse_binding(&json!(["Meta", "P"])).unwrap();
         assert_ne!(ctrl.id(), meta.id());
+        for name in ["Win", "Windows", "Super", "Cmd", "Command"] {
+            let (_, alias) = parse_binding(&json!([name, "P"])).unwrap();
+            assert_eq!(meta.id(), alias.id(), "{name} 应与 Meta 使用同一物理键");
+        }
         let (_, space) = parse_binding(&json!(["Ctrl", " "])).unwrap();
         assert_eq!(space.key, Code::Space);
+        for (alias, canonical) in [
+            ("MediaNextTrack", "MediaTrackNext"),
+            ("MediaPreviousTrack", "MediaTrackPrevious"),
+        ] {
+            let (_, first) = parse_binding(&json!([alias])).unwrap();
+            let (_, second) = parse_binding(&json!([canonical])).unwrap();
+            assert_eq!(first.id(), second.id());
+        }
     }
 
     #[test]

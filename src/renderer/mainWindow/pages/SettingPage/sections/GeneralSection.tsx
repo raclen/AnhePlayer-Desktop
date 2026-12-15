@@ -6,9 +6,14 @@ import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { CheckboxGroup } from '@renderer/mainWindow/components/ui/CheckboxGroup';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
+import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import i18n, { useLangNames } from '@infra/i18n/renderer';
-import systemUtil from '@infra/systemUtil/renderer';
+import {
+    CACHE_SIZE_LIMIT_OPTIONS,
+    getCacheMaintenanceService,
+    type ICacheMaintenanceSnapshot,
+} from '@infra/systemUtil/cacheMaintenance';
 import { isWindowsHost } from '@infra/tauriBridge/bridges/data/pathUtils';
 import formatFileSize from '@common/formatFileSize';
 
@@ -16,7 +21,7 @@ import formatFileSize from '@common/formatFileSize';
  * 常规设置
  *
  * 配置项：checkUpdate、closeBehavior、language、maxHistoryLength、
- *         musicListHideColumns、缓存
+ *         musicListHideColumns、缓存大小上限、自动清理与手动清理
  */
 export function GeneralSection() {
     const { t } = useTranslation();
@@ -26,14 +31,14 @@ export function GeneralSection() {
     const [maxHistory, setMaxHistory] = useConfigValue('normal.maxHistoryLength');
     const [columnsHidden, setColumnsHidden] = useConfigValue('normal.musicListHideColumns');
 
-    const langNames = useLangNames();
-    const [cacheSize, setCacheSize] = useState('--');
+    const [cacheSizeLimit, setCacheSizeLimit] = useConfigValue('normal.cacheSizeLimitMB');
+    const [autoClearCache, setAutoClearCache] = useConfigValue('normal.autoClearCache');
 
-    useEffect(() => {
-        systemUtil.getCacheSize().then((bytes) => {
-            setCacheSize(formatFileSize(bytes));
-        });
-    }, []);
+    const langNames = useLangNames();
+    const [cacheState, setCacheState] = useState<ICacheMaintenanceSnapshot | null>(null);
+    const [clearing, setClearing] = useState(false);
+    // 由 postBootstrap 启动的同一实例；页面只订阅状态，不在挂载/卸载时启停后台任务
+    const service = getCacheMaintenanceService();
 
     const handleChangeLanguage = useCallback(
         (lang: string) => {
@@ -43,10 +48,69 @@ export function GeneralSection() {
         [setLanguage],
     );
 
-    const handleClearCache = useCallback(() => {
-        systemUtil.clearCache();
-        setCacheSize('0 B');
-    }, []);
+    useEffect(() => service.subscribe(setCacheState), [service]);
+
+    // 首次打开设置页轮询；自动清理或手动清理完成后能及时刷新实际大小
+    useEffect(() => {
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const poll = async () => {
+            try {
+                await service.refreshSize();
+            } catch {
+                // 失败保留未知状态，由下方文案提示；不写 0
+            }
+            if (cancelled) return;
+            timer = setTimeout(() => void poll(), 30_000);
+        };
+        void poll();
+        return () => {
+            cancelled = true;
+            if (timer) clearTimeout(timer);
+        };
+    }, [service]);
+
+    const handleClearCache = useCallback(async () => {
+        setClearing(true);
+        try {
+            const sizeAfter = await service.clearCache();
+            showToast(
+                t(
+                    sizeAfter === null
+                        ? 'settings.general.clear_cache_size_failed'
+                        : 'settings.general.clear_cache_success',
+                ),
+                sizeAfter === null ? { type: 'warn' } : undefined,
+            );
+        } catch {
+            showToast(t('settings.general.clear_cache_failed'), { type: 'warn' });
+        } finally {
+            setClearing(false);
+        }
+    }, [service, t]);
+
+    const cacheSizeText = useMemo(() => {
+        const status = cacheState?.status;
+        if (status?.type === 'clearing') return t('settings.general.clearing_cache');
+        if (cacheState?.lastKnownSize != null) {
+            return formatFileSize(cacheState.lastKnownSize);
+        }
+        if (status?.type === 'error') {
+            return t('settings.general.cache_size_unavailable');
+        }
+        return t('settings.general.cache_size_reading');
+    }, [cacheState, t]);
+
+    const cacheStatusText = useMemo(() => {
+        if (cacheState?.lastAutoResult === 'cleared') {
+            return t('settings.general.auto_cache_cleared');
+        }
+        if (cacheState?.lastAutoResult === 'failed') {
+            return t('settings.general.auto_cache_failed');
+        }
+        if (!autoClearCache) return null;
+        return t('settings.general.auto_clear_cache_desc');
+    }, [cacheState, autoClearCache, t]);
 
     const languageOptions = useMemo(
         () =>
@@ -154,13 +218,40 @@ export function GeneralSection() {
                 }
             />
             <SettingRow
+                label={t('settings.general.cache_size_limit_label')}
+                description={t('settings.general.cache_size_limit_desc')}
+                control={
+                    <Select
+                        value={String(cacheSizeLimit ?? 1024)}
+                        onChange={(val) => setCacheSizeLimit(Number(val))}
+                        options={CACHE_SIZE_LIMIT_OPTIONS.map((size) => ({
+                            value: String(size),
+                            label: t('settings.general.cache_size_limit_option', { size }),
+                        }))}
+                    />
+                }
+            />
+            <SettingRow
+                label={t('settings.general.auto_clear_cache_label')}
+                description={t('settings.general.auto_clear_cache_desc')}
+                control={<Toggle checked={autoClearCache ?? true} onChange={setAutoClearCache} />}
+            />
+            <SettingRow
                 label={t('settings.general.cache_label')}
-                description={t('settings.general.cache_desc')}
+                description={cacheStatusText ?? t('settings.general.cache_desc')}
                 control={
                     <div className="p-setting__cache-row">
-                        <span className="p-setting__cache-size">{cacheSize}</span>
-                        <Button variant="secondary" size="sm" onClick={handleClearCache}>
-                            {t('settings.general.clear_cache')}
+                        <span className="p-setting__cache-size">{cacheSizeText}</span>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={clearing}
+                            disabled={cacheState?.status.type === 'clearing'}
+                            onClick={() => void handleClearCache()}
+                        >
+                            {clearing
+                                ? t('settings.general.clearing_cache')
+                                : t('settings.general.clear_cache')}
                         </Button>
                     </div>
                 }

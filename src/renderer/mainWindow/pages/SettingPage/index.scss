@@ -261,9 +261,10 @@
         gap: var(--space-4);
     }
 
+    // 右侧两个录制格子固定上限，避免超宽窗口下格子被拉得过长
     &__shortcut-item {
         display: grid;
-        grid-template-columns: 1fr auto auto;
+        grid-template-columns: minmax(130px, 1fr) minmax(0, 460px);
         gap: var(--space-4);
         align-items: center;
         padding: var(--space-3) 0;
@@ -272,6 +273,10 @@
         &:last-child {
             border-bottom: none;
         }
+    }
+
+    &__shortcut-info {
+        min-width: 0;
     }
 
     &__shortcut-label {
@@ -284,13 +289,20 @@
         color: var(--color-text-secondary);
     }
 
+    &__shortcut-cells {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-2);
+        min-width: 0;
+    }
+
     &__shortcut-cell {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: var(--space-2);
-        min-width: 200px;
-        padding: var(--space-1) var(--space-2);
+        min-width: 0;
+        padding: var(--space-2) var(--space-3);
         border-radius: var(--radius-control);
         border: 1px solid transparent;
         cursor: pointer;
@@ -327,20 +339,105 @@
         }
     }
 
+    &__shortcut-main {
+        min-width: 0;
+        flex: 1;
+    }
+
+    &__shortcut-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-1) var(--space-2);
+        min-width: 0;
+    }
+
     &__shortcut-scope {
         font-size: var(--text-badge-size);
         color: var(--color-text-secondary);
+        flex-shrink: 0;
+    }
+
+    &__shortcut-status {
+        min-width: 0;
+        font-size: var(--text-badge-size);
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+
+        &.is-pending {
+            color: var(--color-text-secondary);
+        }
+
+        &.is-success {
+            color: var(--color-status-success-text);
+        }
+
+        &.is-error {
+            color: var(--color-status-danger-text);
+        }
+
+        &.is-muted {
+            color: var(--color-text-muted);
+        }
     }
 
     &__shortcut-value {
         font-size: var(--text-caption-size);
         color: var(--color-text-muted);
         margin-top: var(--space-1);
+        overflow-wrap: anywhere;
+    }
+
+    &__shortcut-error {
+        margin-top: var(--space-1);
+        font-size: var(--text-badge-size);
+        line-height: 1.4;
+        color: var(--color-status-danger-text);
+        overflow-wrap: anywhere;
+    }
+
+    &__shortcut-notice {
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-control);
+        border: 1px solid var(--color-border-default);
+        background: var(--color-fill-subtle);
+        font-size: var(--text-caption-size);
+        line-height: 1.5;
+        color: var(--color-text-secondary);
+        overflow-wrap: anywhere;
+
+        &.is-error {
+            border-color: var(--color-status-danger-border);
+            background: var(--color-status-danger-bg);
+            color: var(--color-status-danger-text);
+        }
+
+        &.is-warning {
+            border-color: var(--color-status-danger-border);
+            background: var(--color-status-danger-bg);
+            color: var(--color-status-danger-text);
+        }
+    }
+
+    &__shortcut-warning-title {
+        font-weight: var(--font-weight-semibold);
+        color: var(--color-text-primary);
+    }
+
+    &__shortcut-warning-list {
+        margin: var(--space-1) 0 0;
+        padding-left: var(--space-4);
+        list-style: disc;
+    }
+
+    &__shortcut-warning-item {
+        overflow-wrap: anywhere;
     }
 
     &__shortcut-action-btn {
         @include btn-reset;
 
+        flex-shrink: 0;
         padding: var(--space-1) var(--space-2);
         border-radius: var(--radius-pill);
         border: 1px solid var(--color-border-default);
@@ -366,6 +463,22 @@
         &:disabled {
             opacity: var(--opacity-disabled);
             cursor: not-allowed;
+        }
+    }
+
+    // 窄屏：动作信息与两个录制格子改为单列，避免撑破设置页
+    @media (max-width: 760px) {
+        &__shortcut-item {
+            grid-template-columns: minmax(0, 1fr);
+            align-items: stretch;
+        }
+
+        &__shortcut-cells {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        &__shortcut-cell {
+            width: 100%;
         }
     }
 

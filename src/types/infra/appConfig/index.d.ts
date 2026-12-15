@@ -36,6 +36,10 @@ interface _IAppConfig {
     'normal.checkUpdate': boolean;
     'normal.musicListHideColumns': Array<'duration' | 'platform'>;
     'normal.language': string;
+    /** 缓存自动清理上限（MB），超出后由后台维护服务清理临时缓存 */
+    'normal.cacheSizeLimitMB': number;
+    /** 是否每 5 分钟检查一次缓存并在超出上限时自动清理 */
+    'normal.autoClearCache': boolean;
 
     /** 歌单内搜索区分大小写 */
     'playMusic.caseSensitiveInSearch': boolean;
@@ -90,6 +94,8 @@ interface _IAppConfig {
 
     /** 是否启用本地快捷键 */
     'shortCut.enableLocal': boolean;
+    /** 是否注册系统级快捷键，默认关闭 */
+    'shortCut.enableGlobal': boolean;
     /** 快捷键映射 */
     'shortCut.shortcuts': IShortCutMap;
 

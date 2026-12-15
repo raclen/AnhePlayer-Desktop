@@ -10,6 +10,7 @@ use commands::{
     forwarder::*,
     fs_util::*,
     global_context::*,
+    global_shortcut::{self, *},
     http_proxy::*,
     local_meta::*,
     lyric_window::{self, sync_lyric_window, LyricWindowState},
@@ -186,6 +187,17 @@ pub fn run() {
         restore_main_window(app);
     }));
 
+    // Wayland 不支持此插件，保留应用启动及应用内快捷键，并在设置中明确提示。
+    let builder = if global_shortcut::is_supported() {
+        builder.plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(global_shortcut::handle_shortcut)
+                .build(),
+        )
+    } else {
+        builder
+    };
+
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
@@ -204,6 +216,8 @@ pub fn run() {
             app_config_sync,
             app_config_set,
             app_config_reset,
+            global_shortcut_status,
+            global_shortcut_set_capture,
             // System Util
             commands::desktop_media::desktop_media_update,
             commands::tray::tray_sync_playback,
@@ -315,6 +329,7 @@ pub fn run() {
             );
             commands::forwarder::init_forwarder(app.handle().clone());
             lyric_window::init_lyric_window(app.handle());
+            global_shortcut::init(app.handle()).map_err(std::io::Error::other)?;
 
             // 主窗口为透明窗口 + CSS 圆角（见 App.scss / global.scss）：
             // macOS 的系统阴影跟随内容轮廓，开启后能贴合圆角；
@@ -482,6 +497,9 @@ pub fn run() {
             match window.label() {
                 // Windows 可以隐藏到托盘；其他平台保留系统任务栏或 Dock 恢复入口。
                 "main" => {
+                    if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
+                        global_shortcut::release_capture(window.app_handle());
+                    }
                     // 透明窗口 + CSS 圆角：最大化 / 全屏时窗口铺满屏幕，
                     // 圆角会在屏幕四角漏出桌面，需要前端把圆角归零。
                     // 仅在状态实际变化时广播，避免拖拽缩放时高频触发 IPC。
@@ -565,6 +583,9 @@ pub fn run() {
         })
         .expect("error while building anhe-player tauri application")
         .run(|_app, _event| {
+            if matches!(_event, tauri::RunEvent::Exit) {
+                global_shortcut::shutdown(_app);
+            }
             #[cfg(target_os = "macos")]
             if let RunEvent::Reopen { .. } = _event {
                 restore_macos_window(_app);

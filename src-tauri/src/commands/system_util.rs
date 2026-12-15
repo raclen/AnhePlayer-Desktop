@@ -1,5 +1,9 @@
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[path = "system_util/cache_stats.rs"]
+mod cache_stats;
+
 #[tauri::command]
 pub fn exit_app(app: AppHandle) {
     app.exit(0);
@@ -169,46 +173,159 @@ pub fn ignore_mouse_event(window: WebviewWindow, ignore: bool) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
-/// WebView2 用户数据目录大小（字节）。目录不存在或统计失败返回 0。
-#[tauri::command]
-pub fn get_cache_size() -> u64 {
-    let candidates = [
-        dirs::data_local_dir().map(|d| d.join("com.anhe.player")),
-        dirs::config_dir().map(|d| d.join("AnhePlayer").join("EBWebView")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.is_dir() {
-            return dir_size(&candidate, 0);
-        }
-    }
-    0
+type CacheReply<T> = tokio::sync::oneshot::Receiver<Result<T, String>>;
+
+async fn await_cache_reply<T>(reply: CacheReply<T>) -> Result<T, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), reply)
+        .await
+        .map_err(|_| "缓存操作超时，请稍后重试".to_string())?
+        .map_err(|_| "缓存操作未完成".to_string())?
 }
 
-fn dir_size(dir: &std::path::Path, depth: u32) -> u64 {
-    if depth > 12 {
-        return 0;
+fn require_main_cache_window(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("缓存管理仅允许主窗口调用".into());
     }
-    let mut total = 0u64;
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_dir() {
-                    total += dir_size(&entry.path(), depth + 1);
+    Ok(())
+}
+
+/// 只统计可以安全清理的浏览器资源缓存，不包含账号、曲库与播放状态。
+#[tauri::command]
+pub async fn get_cache_size(window: WebviewWindow) -> Result<u64, String> {
+    require_main_cache_window(&window)?;
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::CoTaskMemPWSTR;
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+        use windows_core::{Interface, PWSTR};
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        window
+            .with_webview(move |webview| unsafe {
+                let result = (|| -> windows_core::Result<String> {
+                    let profile = webview
+                        .controller()
+                        .CoreWebView2()?
+                        .cast::<ICoreWebView2_13>()?
+                        .Profile()?;
+                    let mut path = PWSTR::null();
+                    profile.ProfilePath(&mut path)?;
+                    Ok(CoTaskMemPWSTR::from(path).to_string())
+                })()
+                .map_err(|error| error.to_string());
+                let _ = sender.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        let profile = await_cache_reply(receiver).await?;
+        if profile.is_empty() {
+            return Err("无法读取 WebView 缓存目录".into());
+        }
+        let roots = cache_stats::windows_cache_roots(std::path::Path::new(&profile));
+        tauri::async_runtime::spawn_blocking(move || cache_stats::cache_size(&roots))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{WebContextExt, WebViewExt, WebsiteDataManagerExt};
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        window
+            .with_webview(move |webview| {
+                let manager = webview
+                    .inner()
+                    .context()
+                    .and_then(|context| context.website_data_manager());
+                if let Some(manager) = manager {
+                    let types = linux_cache_types();
+                    manager.fetch(
+                        types,
+                        None::<&webkit2gtk::gio::Cancellable>,
+                        move |result| {
+                            let _ = sender.send(
+                                result
+                                    .map(|records| {
+                                        records.iter().fold(0u64, |size, record| {
+                                            size.saturating_add(record.size(types))
+                                        })
+                                    })
+                                    .map_err(|error| error.to_string()),
+                            );
+                        },
+                    );
                 } else {
-                    total += meta.len();
+                    let _ = sender.send(Err("无法读取 WebView 缓存".into()));
                 }
-            }
-        }
+            })
+            .map_err(|error| error.to_string())?;
+        await_cache_reply(receiver).await
     }
-    total
+    #[cfg(target_os = "macos")]
+    {
+        let identifier = &window.app_handle().config().identifier;
+        let cache = dirs::cache_dir()
+            .ok_or("无法读取缓存目录")?
+            .join(identifier);
+        let webkit = dirs::home_dir()
+            .ok_or("无法读取用户目录")?
+            .join("Library/WebKit")
+            .join(identifier);
+        let roots = cache_stats::macos_cache_roots(&cache, &webkit);
+        tauri::async_runtime::spawn_blocking(move || cache_stats::cache_size(&roots))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    Err("当前平台不支持缓存管理".into())
 }
 
-/// 清除 WebView 缓存（磁盘缓存与 CacheStorage）。
-/// 注意：Windows 下只清缓存类数据，保留 cookies、localStorage、IndexedDB
-/// （播放状态、搜索历史、电台收藏依赖它们）。非 Windows 平台没有按类型
-/// 清除的接口，退回 Tauri 的全量清除。
+#[cfg(target_os = "linux")]
+fn linux_cache_types() -> webkit2gtk::WebsiteDataTypes {
+    use webkit2gtk::WebsiteDataTypes;
+    WebsiteDataTypes::DISK_CACHE
+        | WebsiteDataTypes::DOM_CACHE
+        | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE
+}
+
+/// 锁随原生完成回调释放；即使前端等待超时，也不允许第二次清理重叠。
+struct CacheClearCompletion {
+    pending: std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<Result<(), String>>,
+            tokio::sync::OwnedMutexGuard<()>,
+        )>,
+    >,
+}
+
+impl CacheClearCompletion {
+    fn finish(&self, result: Result<(), String>) {
+        if let Some((sender, _guard)) = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            let _ = sender.send(result);
+        }
+    }
+}
+
+/// 全平台按缓存类型清理，绝不退回 clear_all_browsing_data。
 #[tauri::command]
-pub fn clear_cache(window: WebviewWindow) -> Result<(), String> {
+pub async fn clear_cache(window: WebviewWindow) -> Result<(), String> {
+    require_main_cache_window(&window)?;
+    static LOCK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
+        std::sync::OnceLock::new();
+    let guard = LOCK
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| "正在清理缓存，请稍后重试".to_string())?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let completion = std::sync::Arc::new(CacheClearCompletion {
+        pending: std::sync::Mutex::new(Some((sender, guard))),
+    });
     #[cfg(target_os = "windows")]
     {
         use webview2_com::ClearBrowsingDataCompletedHandler;
@@ -218,9 +335,13 @@ pub fn clear_cache(window: WebviewWindow) -> Result<(), String> {
             COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
         };
         use windows_core::Interface;
-
         window
-            .with_webview(|webview| unsafe {
+            .with_webview(move |webview| unsafe {
+                let callback_completion = completion.clone();
+                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |status| {
+                    callback_completion.finish(status.map_err(|error| error.to_string()));
+                    Ok(())
+                }));
                 let result = (|| -> windows_core::Result<()> {
                     let profile = webview
                         .controller()
@@ -231,17 +352,110 @@ pub fn clear_cache(window: WebviewWindow) -> Result<(), String> {
                     profile.ClearBrowsingData(
                         COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE
                             | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE,
-                        &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                        &handler,
                     )
                 })();
                 if let Err(error) = result {
-                    log::warn!("[cache] 清除 WebView 缓存失败: {error}");
+                    completion.finish(Err(error.to_string()));
                 }
             })
-            .map_err(|e| e.to_string())
+            .map_err(|error| error.to_string())?;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     {
-        window.clear_all_browsing_data().map_err(|e| e.to_string())
+        use webkit2gtk::{WebContextExt, WebViewExt, WebsiteDataManagerExtManual};
+        window
+            .with_webview(move |webview| {
+                let manager = webview
+                    .inner()
+                    .context()
+                    .and_then(|context| context.website_data_manager());
+                if let Some(manager) = manager {
+                    manager.clear(
+                        linux_cache_types() | webkit2gtk::WebsiteDataTypes::MEMORY_CACHE,
+                        webkit2gtk::glib::TimeSpan::from_seconds(0),
+                        None::<&webkit2gtk::gio::Cancellable>,
+                        move |result| completion.finish(result.map_err(|error| error.to_string())),
+                    );
+                } else {
+                    completion.finish(Err("无法读取 WebView 缓存".into()));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSDate, NSSet};
+        use objc2_web_kit::{
+            WKWebView, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeFetchCache,
+            WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache,
+        };
+        window
+            .with_webview(move |webview| unsafe {
+                let view = &*webview.inner().cast::<WKWebView>();
+                let store = view.configuration().websiteDataStore();
+                let types = NSSet::from_slice(&[
+                    WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeFetchCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeOfflineWebApplicationCache,
+                ]);
+                let date = NSDate::dateWithTimeIntervalSince1970(0.0);
+                let handler = block2::RcBlock::new(move || completion.finish(Ok(())));
+                store.removeDataOfTypes_modifiedSince_completionHandler(&types, &date, &handler);
+            })
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    completion.finish(Err("当前平台不支持安全清理缓存".into()));
+    await_cache_reply(receiver).await
+}
+
+#[cfg(test)]
+mod cache_completion_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn completion_waits_and_releases_lock_only_once() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        let completion = CacheClearCompletion {
+            pending: std::sync::Mutex::new(Some((sender, lock.clone().lock_owned().await))),
+        };
+        assert!(receiver.try_recv().is_err());
+        assert!(lock.try_lock().is_err());
+        completion.finish(Ok(()));
+        completion.finish(Err("迟到的重复回调".into()));
+        assert_eq!(await_cache_reply(receiver).await, Ok(()));
+        assert!(lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn native_failure_is_not_reported_as_success() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let completion = CacheClearCompletion {
+            pending: std::sync::Mutex::new(Some((sender, lock.clone().lock_owned().await))),
+        };
+        completion.finish(Err("原生清理失败".into()));
+        assert_eq!(
+            await_cache_reply(receiver).await,
+            Err("原生清理失败".into())
+        );
+        assert!(lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn cancelled_caller_does_not_unlock_an_active_native_clear() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let completion = CacheClearCompletion {
+            pending: std::sync::Mutex::new(Some((sender, lock.clone().lock_owned().await))),
+        };
+        drop(receiver);
+        assert!(lock.try_lock().is_err());
+        completion.finish(Ok(()));
+        assert!(lock.try_lock().is_ok());
     }
 }

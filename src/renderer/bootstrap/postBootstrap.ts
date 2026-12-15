@@ -4,6 +4,7 @@
  * 在主窗口 bootstrap 完成后执行的非阻塞后台任务：
  *   1. 自动更新插件（读取 plugin.autoUpdatePlugin 配置）
  *   2. 检查软件更新（读取 normal.checkUpdate 配置）
+ *   3. 缓存自动维护（读取 normal.autoClearCache / normal.cacheSizeLimitMB）
  *
  * 所有任务 fire-and-forget，不阻塞 UI。
  */
@@ -12,6 +13,11 @@ import appConfig from '@infra/appConfig/renderer';
 import backup from '@infra/backup/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
+import {
+    getCacheMaintenanceService,
+    type ICacheConfigReader,
+} from '@infra/systemUtil/cacheMaintenance';
+import type { IAppConfig } from '@appTypes/infra/appConfig';
 import { syncKV } from '@renderer/common/kvStore';
 import { handleIncomingPluginUpdateAlert } from '@renderer/mainWindow/common/pluginUpdateAlerts';
 import { setPendingUpdate } from '@renderer/mainWindow/common/updateNotice';
@@ -26,6 +32,41 @@ export function runPostBootstrapTasks(): void {
     checkAppUpdate();
     checkLegacyMigration();
     initWebDavAutoSync();
+    initCacheMaintenance();
+}
+
+/** 每次启动只注册一次卸载监听 */
+let unloadListenerAttached = false;
+
+let disposeCacheMaintenance: (() => void) | null = null;
+
+/** 应用退出/热重载时释放后台定时器与配置订阅 */
+export function disposePostBootstrapTasks(): void {
+    disposeCacheMaintenance?.();
+    disposeCacheMaintenance = null;
+}
+
+/** 启动缓存自动维护；仅主窗口执行，关闭配置后服务本身不计数也不清缓存 */
+function initCacheMaintenance(): void {
+    disposeCacheMaintenance?.();
+    const configReader: ICacheConfigReader = {
+        getConfigByKey: (key) => appConfig.getConfig()[key as keyof IAppConfig],
+        onConfigUpdated: (callback) => {
+            const handler = (patch: IAppConfig, config: IAppConfig) => {
+                callback(patch as Record<string, unknown>, config as Record<string, unknown>);
+            };
+            appConfig.onConfigUpdated(handler);
+            return () => appConfig.offConfigUpdated(handler);
+        },
+    };
+    disposeCacheMaintenance = getCacheMaintenanceService({
+        appConfig: configReader,
+        systemUtil,
+    }).start();
+    if (!unloadListenerAttached) {
+        unloadListenerAttached = true;
+        window.addEventListener('beforeunload', disposePostBootstrapTasks, { once: true });
+    }
 }
 
 /** 初始化 WebDAV 歌单自动同步 */

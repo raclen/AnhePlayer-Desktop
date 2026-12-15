@@ -5,6 +5,27 @@ import { CONTEXT_BRIDGE_KEY } from '@infra/systemUtil/common/constant';
 import type { IUpdateInfo, IUpdateProgress } from '@appTypes/infra/systemUtil';
 import { tauriInvoke, tauriListen } from '../ipc';
 
+// 手动和自动清理共享同一在途请求，不能同时清理正在使用的 WebView 缓存。
+let pendingCacheClear: Promise<void> | undefined;
+
+function requireDesktopCache(): void {
+    if (!(window as any).__TAURI_INTERNALS__) {
+        throw new Error('缓存管理仅在桌面应用中可用');
+    }
+}
+
+function clearCacheImpl(): Promise<void> {
+    if (pendingCacheClear) return pendingCacheClear;
+    const task = (async () => {
+        requireDesktopCache();
+        await tauriInvoke('clear_cache');
+    })();
+    pendingCacheClear = task.finally(() => {
+        pendingCacheClear = undefined;
+    });
+    return pendingCacheClear;
+}
+
 async function checkUpdateImpl(): Promise<IUpdateInfo> {
     const info = await tauriInvoke<IUpdateInfo>('check_app_update');
     if (!info) throw new Error('应用内更新仅在桌面应用中可用');
@@ -41,15 +62,14 @@ export function registerSystemUtilBridge(): void {
                 tauriInvoke('restart_app').catch(console.error);
             },
             getCacheSize: async (): Promise<number> => {
-                try {
-                    return (await tauriInvoke<number>('get_cache_size')) ?? 0;
-                } catch {
-                    return 0;
+                requireDesktopCache();
+                const size = await tauriInvoke<number>('get_cache_size');
+                if (!Number.isFinite(size) || size < 0) {
+                    throw new Error('无法读取缓存大小');
                 }
+                return size;
             },
-            clearCache: () => {
-                tauriInvoke('clear_cache').catch(console.error);
-            },
+            clearCache: clearCacheImpl,
             checkUpdate: checkUpdateImpl,
             downloadUpdate: downloadUpdateImpl,
             installUpdate: async (version: string): Promise<void> => {

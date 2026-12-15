@@ -47,7 +47,7 @@ interface IMod {
         exitApp(): void;
         restartApp(): void;
         getCacheSize(): Promise<number>;
-        clearCache(): void;
+        clearCache(): Promise<void>;
         checkUpdate(): Promise<IUpdateInfo>;
         downloadUpdate(
             version: string,
@@ -100,8 +100,8 @@ class SystemUtilRenderer {
     }
 
     /** 清除浏览器缓存 */
-    public clearCache(): void {
-        mod.app.clearCache();
+    public clearCache(): Promise<void> {
+        return mod.app.clearCache();
     }
 
     /** 检查应用更新 */

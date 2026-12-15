@@ -9,6 +9,7 @@ mod forwarder_icy;
 mod forwarder_upstream;
 pub mod fs_util;
 pub mod global_context;
+pub mod global_shortcut;
 pub mod http_proxy;
 pub mod local_meta;
 pub mod lyric_window;

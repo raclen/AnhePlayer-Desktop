@@ -283,6 +283,106 @@ test('热点外网中断但 onLine 仍为 true，媒体持续缺数据进入有�
     assert.equal(shouldRetryPlaybackNetwork(new PlaybackStartError('media', issue)), true);
 });
 
+test('WebKit FLAC 异常时长按曲目预期显示，且播放几秒被提前 ended 时进入故障恢复而不是自动切歌', () => {
+    const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
+    class AudioDevice {
+        src = 'https://fixture.invalid/flac';
+        currentTime = 3.78;
+        duration = 2477.152;
+        paused = false;
+        ended = false;
+        seeking = false;
+        readyState = 4;
+        networkState = 2;
+        volume = 1;
+        playbackRate = 1;
+        buffered = { length: 1, start: () => 0, end: () => 168.08 };
+        seekable = { length: 1, start: () => 0, end: () => 2477.152 };
+        error = null;
+        addEventListener() {}
+        removeAttribute() {}
+        hasAttribute() {
+            return true;
+        }
+        load() {}
+        pause() {
+            this.paused = true;
+        }
+        play() {
+            return Promise.resolve();
+        }
+    }
+    const clock = {
+        ...virtualClock(),
+        Audio: AudioDevice,
+        HTMLMediaElement: { HAVE_NOTHING: 0, HAVE_FUTURE_DATA: 3 },
+        location: { href: 'https://fixture.invalid/app' },
+        navigator: {},
+        document: { visibilityState: 'visible' },
+    };
+    const load = loadModules(clock, {
+        eventemitter3: EventEmitter,
+        'hls.js': {},
+        '@common/constant': {
+            PlayerState,
+            ErrorReason: { EmptyResource: 0 },
+            LogLevel: { Warn: 'warn' },
+        },
+        '@infra/requestForwarder/renderer': { isProxyRequired: () => false },
+        '@infra/tauriBridge/bridges/data/pathUtils': { isWindowsHost: () => false },
+        './streamSpec': {},
+        './diagnostics': {
+            logPlayback() {},
+            playbackSessionId: 'test',
+            summarizeSource: () => ({}),
+            summarizePlaybackError: () => ({}),
+        },
+    });
+    const { createAudioController } = load(`${trackRoot}/audioController.ts`);
+    const controller = createAudioController();
+    const events = [];
+    let issue;
+    controller.on('timeUpdate', (progress) => events.push(['time', progress]));
+    controller.on('ended', () => events.push(['ended']));
+    controller.on('error', (_reason, detail) => {
+        issue = detail;
+        events.push(['error', detail]);
+    });
+    controller.prepareTrack({
+        platform: 'wy',
+        id: '240479',
+        title: '香水有毒',
+        artist: '胡杨林',
+        duration: 290.7,
+    });
+    controller.setTrackSource(
+        { url: 'http://127.0.0.1:1/proxy', quality: 'high' },
+        {
+            platform: 'wy',
+            id: '240479',
+            title: '香水有毒',
+            artist: '胡杨林',
+            duration: 290.7,
+        },
+    );
+    controller.playRequested = true;
+    controller.observedPlaying = true;
+    controller.confirmedProgress = true;
+    const audio = controller.audio;
+    audio.ontimeupdate();
+    assert.equal(events[0][1].duration, 290.7);
+    // 模拟 WebKit 在 ended 时把 duration 回写为 currentTime
+    audio.ended = true;
+    audio.duration = 3.78;
+    audio.paused = true;
+    audio.onended();
+    assert.equal(issue.kind, 'premature-ended');
+    assert.equal(
+        events.some(([name]) => name === 'ended'),
+        false,
+    );
+});
+
 test('网络波动按 1/2/4 秒重试同一线路，没有备源也能恢复', async () => {
     const { clock, run, PlaybackStartError } = recovery();
     const calls = [];

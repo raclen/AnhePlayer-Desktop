@@ -292,6 +292,17 @@
         flex-shrink: 0;
     }
 
+    &__update-btn {
+        color: var(--color-text-brand);
+        border-color: var(--color-border-brand);
+        background: var(--color-fill-brand-muted);
+
+        &:hover {
+            background: var(--color-fill-brand-muted);
+            opacity: var(--opacity-hover-emphasis);
+        }
+    }
+
     // ── 帮助按钮 (?) ──
 
     &__help-btn {

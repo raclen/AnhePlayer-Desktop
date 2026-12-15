@@ -58,8 +58,11 @@ export interface LxUpdateAlert {
 }
 
 export interface LxPluginUpdateNotice {
+    sourceHash: string;
     sourceName: string;
+    version?: string;
     log: string;
+    updateUrl?: string;
 }
 
 export interface LxMediaFailure extends LxFailure {

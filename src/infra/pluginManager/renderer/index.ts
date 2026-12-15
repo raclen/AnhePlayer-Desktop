@@ -39,8 +39,18 @@ import {
     pluginMetaAtom,
     pluginAvailabilityAtom,
     activeSourceHashAtom,
+    pluginUpdateAlertsAtom,
+    pluginUpdateAlertQueueAtom,
 } from './store';
 import type { IPluginAvailabilityResult } from './store';
+
+export interface IPluginReplaceResult {
+    success: boolean;
+    message?: string;
+    version?: string;
+    sourceHash?: string;
+    sourceName?: string;
+}
 
 // ─── Tauri Bridge 接口类型 ───
 
@@ -49,7 +59,9 @@ interface IMod {
     installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }>;
     installPluginFromCode?(code: string): Promise<{ success: boolean; message?: string }>;
     uninstallPlugin(hash: string): Promise<{ success: boolean; message?: string }>;
-    updatePlugin(hash: string): Promise<{ success: boolean; message?: string }>;
+    updatePlugin(hash: string): Promise<IPluginReplaceResult>;
+    replacePlugin?(targetSourceHash: string, urlOrPath: string): Promise<IPluginReplaceResult>;
+    replacePluginFromCode?(targetSourceHash: string, code: string): Promise<IPluginReplaceResult>;
     getPluginRollbackInfo(sourceHash: string): Promise<IPluginRollbackInfo>;
     rollbackPlugin(
         sourceHash: string,
@@ -109,6 +121,7 @@ async function setup(): Promise<void> {
     // 注册监听
     mod.onPluginListChanged((plugins) => {
         store.set(pluginsAtom, plugins);
+        pruneStaleUpdateAlerts(plugins);
     });
 
     // Phase 2: 异步获取最新数据
@@ -154,9 +167,95 @@ async function callPluginMethod<
     return mod.callPluginMethod(params);
 }
 
+/** 桥接层发生替换/安装/卸载/回退后同步 meta 与当前激活音源，避免旧 sourceHash 残留。 */
+async function syncPluginStateFromBridge(): Promise<void> {
+    try {
+        const [meta, activeHash] = await Promise.all([
+            mod.getAllPluginMeta(),
+            mod.getActiveSourceHash ? mod.getActiveSourceHash() : Promise.resolve(''),
+        ]);
+        store.set(pluginMetaAtom, meta);
+        if (typeof activeHash === 'string') {
+            store.set(activeSourceHashAtom, activeHash);
+        }
+    } catch (err) {
+        console.error('[PluginManager Renderer] Failed to sync state from bridge:', err);
+    }
+}
+
+function pruneStaleUpdateAlerts(plugins: IPlugin.IPluginDelegate[]): void {
+    const validHashes = new Set(plugins.map((p) => p.sourceHash).filter(Boolean) as string[]);
+    const currentAlerts = store.get(pluginUpdateAlertsAtom);
+    const alertKeys = Object.keys(currentAlerts);
+    if (alertKeys.some((key) => !validHashes.has(key))) {
+        const nextAlerts: Record<string, LxPluginUpdateNotice> = {};
+        for (const key of alertKeys) {
+            if (validHashes.has(key)) nextAlerts[key] = currentAlerts[key];
+        }
+        store.set(pluginUpdateAlertsAtom, nextAlerts);
+    }
+
+    const currentQueue = store.get(pluginUpdateAlertQueueAtom);
+    if (currentQueue.some((key) => !validHashes.has(key))) {
+        store.set(
+            pluginUpdateAlertQueueAtom,
+            currentQueue.filter((key) => validHashes.has(key)),
+        );
+    }
+}
+
+/** 记录音源更新通知；仅在当前音源启用且未被标记忽略时才返回 true 以便入队弹窗。 */
+function recordPluginUpdateAlert(
+    notice: LxPluginUpdateNotice,
+    options?: { enqueue?: boolean },
+): void {
+    if (!notice.sourceHash) return;
+    store.set(pluginUpdateAlertsAtom, {
+        ...store.get(pluginUpdateAlertsAtom),
+        [notice.sourceHash]: notice,
+    });
+    if (options?.enqueue) {
+        const queue = store.get(pluginUpdateAlertQueueAtom);
+        if (!queue.includes(notice.sourceHash)) {
+            store.set(pluginUpdateAlertQueueAtom, [...queue, notice.sourceHash]);
+        }
+    }
+}
+
+function removePluginUpdateAlertFromQueue(sourceHash: string): void {
+    const queue = store.get(pluginUpdateAlertQueueAtom);
+    if (queue.includes(sourceHash)) {
+        store.set(
+            pluginUpdateAlertQueueAtom,
+            queue.filter((item) => item !== sourceHash),
+        );
+    }
+}
+
+function clearPluginUpdateAlert(sourceHash: string): void {
+    const current = store.get(pluginUpdateAlertsAtom);
+    if (Object.prototype.hasOwnProperty.call(current, sourceHash)) {
+        const next = { ...current };
+        delete next[sourceHash];
+        store.set(pluginUpdateAlertsAtom, next);
+    }
+    removePluginUpdateAlertFromQueue(sourceHash);
+}
+
+function isSourceEnabled(sourceHash: string): boolean {
+    const delegates = store
+        .get(pluginsAtom)
+        .filter((p) => p.sourceHash === sourceHash && p.hash !== LOCAL_PLUGIN_HASH);
+    if (delegates.length === 0) return true;
+    const meta = store.get(pluginMetaAtom);
+    return delegates.some((d) => meta[d.hash]?.enabled !== false);
+}
+
 /** 安装插件 */
 async function installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }> {
-    return mod.installPlugin(urlOrPath);
+    const result = await mod.installPlugin(urlOrPath);
+    if (result.success) await syncPluginStateFromBridge();
+    return result;
 }
 
 /** 以代码内容安装插件（WebView2 拖拽无真实路径时的通道；非 Tauri 环境返回失败） */
@@ -166,7 +265,9 @@ async function installPluginFromCode(
     if (typeof mod.installPluginFromCode !== 'function') {
         return { success: false, message: 'Not supported in current environment' };
     }
-    return mod.installPluginFromCode(code);
+    const result = await mod.installPluginFromCode(code);
+    if (result.success) await syncPluginStateFromBridge();
+    return result;
 }
 
 /** 仅重新读取和加载失败的已安装脚本。 */
@@ -178,12 +279,48 @@ async function retryLoadPlugin(fileId: string): Promise<boolean> {
 
 /** 卸载插件 */
 async function uninstallPlugin(hash: string): Promise<{ success: boolean; message?: string }> {
-    return mod.uninstallPlugin(hash);
+    const result = await mod.uninstallPlugin(hash);
+    if (result.success) await syncPluginStateFromBridge();
+    return result;
 }
 
 /** 更新插件 */
-async function updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
-    return mod.updatePlugin(hash);
+async function updatePlugin(hash: string): Promise<IPluginReplaceResult> {
+    const result = await mod.updatePlugin(hash);
+    if (result.success) await syncPluginStateFromBridge();
+    return result;
+}
+
+/** 人工选择本地脚本文件或网络链接替换指定音源 */
+async function replacePlugin(
+    targetSourceHash: string,
+    urlOrPath: string,
+): Promise<IPluginReplaceResult> {
+    if (typeof mod.replacePlugin !== 'function') {
+        return { success: false, message: 'Not supported in current environment' };
+    }
+    const result = await mod.replacePlugin(targetSourceHash, urlOrPath);
+    if (result.success) {
+        clearPluginUpdateAlert(targetSourceHash);
+        await syncPluginStateFromBridge();
+    }
+    return result;
+}
+
+/** 直接以脚本内容替换指定音源 */
+async function replacePluginFromCode(
+    targetSourceHash: string,
+    code: string,
+): Promise<IPluginReplaceResult> {
+    if (typeof mod.replacePluginFromCode !== 'function') {
+        return { success: false, message: 'Not supported in current environment' };
+    }
+    const result = await mod.replacePluginFromCode(targetSourceHash, code);
+    if (result.success) {
+        clearPluginUpdateAlert(targetSourceHash);
+        await syncPluginStateFromBridge();
+    }
+    return result;
 }
 
 /** 查询是否存在单代上一版 */
@@ -195,12 +332,19 @@ async function getPluginRollbackInfo(sourceHash: string): Promise<IPluginRollbac
 async function rollbackPlugin(
     sourceHash: string,
 ): Promise<{ success: boolean; message?: string; version?: string }> {
-    return mod.rollbackPlugin(sourceHash);
+    const result = await mod.rollbackPlugin(sourceHash);
+    if (result.success) {
+        clearPluginUpdateAlert(sourceHash);
+        await syncPluginStateFromBridge();
+    }
+    return result;
 }
 
 /** 批量更新全部插件 */
 async function updateAllPlugins(): Promise<{ updated: number; failed: number }> {
-    return mod.updateAllPlugins();
+    const result = await mod.updateAllPlugins();
+    if (result.updated > 0) await syncPluginStateFromBridge();
+    return result;
 }
 
 /** 设置插件 meta（排序、用户变量等） */
@@ -764,12 +908,18 @@ const pluginManager = {
     callPluginMethod,
     onPluginUpdateAlert: (callback: (notice: LxPluginUpdateNotice) => void) =>
         mod.onPluginUpdateAlert(callback),
+    recordPluginUpdateAlert,
+    removePluginUpdateAlertFromQueue,
+    clearPluginUpdateAlert,
+    isSourceEnabled,
     checkPluginsAvailability,
     installPlugin,
     installPluginFromCode,
     retryLoadPlugin,
     uninstallPlugin,
     updatePlugin,
+    replacePlugin,
+    replacePluginFromCode,
     getPluginRollbackInfo,
     rollbackPlugin,
     updateAllPlugins,

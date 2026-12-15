@@ -103,6 +103,10 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private sourceAssignedAt = 0;
     private diagnosticPlatform?: string;
     private diagnosticSource: ReturnType<typeof summarizeSource> | null = null;
+    /** 曲目元数据里的预期时长（秒），用于兜底异常媒体头，例如 WebKit FLAC 时长被估成 41 分钟。 */
+    private expectedDuration = 0;
+    /** 媒体加载过程中观察到的最大有限时长，用于识别 ended 时 duration 被回写为 currentTime。 */
+    private maxObservedDuration = 0;
     private readonly START_PROGRESS_TIMEOUT = 2_000;
     private readonly STALL_TIMEOUT = 12_000;
     private fade: AudioFadeEnvelope;
@@ -142,6 +146,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     prepareTrack(musicItem: IMusicItemSlim): void {
+        const expectedDuration = this.readExpectedDuration(musicItem.duration);
         this.diagnosticPlatform = musicItem.platform;
         this.diagnosticSource = null;
         this.logAudio('prepare-track');
@@ -154,12 +159,16 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             });
         }
         this.clearSource();
+        this.expectedDuration = expectedDuration;
         this.setPlayerState(PlayerState.None);
         this.setMediaSessionState('none');
     }
 
     setTrackSource(source: IResolvedMediaSource, musicItem: IMusic.IMusicItem): void {
+        const expectedDuration =
+            this.readExpectedDuration(musicItem.duration) || this.expectedDuration;
         this.clearSource();
+        this.expectedDuration = expectedDuration;
         this.releaseLocalCache = source.releaseLocalCache;
         const sourceId = this._sourceId;
         this.diagnosticPlatform = musicItem.platform;
@@ -476,6 +485,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.observedPlaying = false;
         this.confirmedProgress = false;
         this.pendingSeek = null;
+        this.expectedDuration = 0;
+        this.maxObservedDuration = 0;
         this.stopProgressWatch();
         this.sourceFetch?.abort();
         this.sourceFetch = null;
@@ -624,7 +635,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
         this.audio.onseeking = () => this.markPlaybackProgress();
         this.audio.onseeked = () => this.markPlaybackProgress();
-        this.audio.onloadedmetadata = () => this.applyPendingSeek();
+        this.audio.onloadedmetadata = () => {
+            this.recordObservedDuration();
+            this.applyPendingSeek();
+        };
+        this.audio.ondurationchange = () => this.recordObservedDuration();
 
         this.audio.onerror = () => {
             const code = this.audio.error?.code;
@@ -638,10 +653,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
         this.audio.ontimeupdate = () => {
             if (this.pendingSeek !== null || !this.hasSource) return;
+            this.recordObservedDuration();
             this.observeProgress();
             this.emit('timeUpdate', {
                 currentTime: this.audio.currentTime,
-                duration: this.audio.duration,
+                duration: this.getEffectiveDuration(),
             });
         };
 
@@ -664,6 +680,21 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             if (!wasConfirmed) this.observeProgress(true);
             if (!this.confirmedProgress) {
                 this.failPlayback(ErrorReason.EmptyResource, { kind: 'startup-no-progress' });
+                return;
+            }
+            if (this.isPrematureEnded()) {
+                this.logAudio(
+                    'premature-ended',
+                    {
+                        expectedDuration: this.expectedDuration || null,
+                        observedDuration: this.maxObservedDuration || null,
+                        mediaDuration: Number.isFinite(this.audio.duration)
+                            ? this.audio.duration
+                            : null,
+                    },
+                    LogLevel.Warn,
+                );
+                this.failPlayback(ErrorReason.EmptyResource, { kind: 'premature-ended' });
                 return;
             }
             this.playRequested = false;
@@ -737,10 +768,62 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private applyPendingSeek(): void {
         if (this.pendingSeek === null || this.audio.readyState === HTMLMediaElement.HAVE_NOTHING)
             return;
-        this.audio.currentTime = Math.min(this.pendingSeek, this.audio.duration || Infinity);
+        this.audio.currentTime = Math.min(
+            this.pendingSeek,
+            this.getEffectiveDuration() || Infinity,
+        );
         this.markPlaybackProgress();
         this.logAudio('seek-applied', { targetTime: this.pendingSeek });
         this.pendingSeek = null;
+    }
+
+    private readExpectedDuration(duration: unknown): number {
+        return typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+            ? duration
+            : 0;
+    }
+
+    private recordObservedDuration(): void {
+        const duration = this.audio.duration;
+        if (Number.isFinite(duration) && duration > this.maxObservedDuration) {
+            this.maxObservedDuration = duration;
+        }
+    }
+
+    private getEffectiveDuration(): number {
+        const mediaDuration = this.audio.duration;
+        if (Number.isFinite(mediaDuration) && mediaDuration > 0) {
+            const expected = this.expectedDuration;
+            if (expected > 0 && (mediaDuration > expected * 3 || mediaDuration < expected / 3)) {
+                return expected;
+            }
+            return mediaDuration;
+        }
+        return this.expectedDuration > 0 ? this.expectedDuration : mediaDuration;
+    }
+
+    /** 某些 WebKit/FLAC 管线在 ended 时会把 duration 回写为 currentTime；若 seekable/历史时长表明流并未到尾部，按异常早退处理。 */
+    private isPrematureEnded(): boolean {
+        const current = this.audio.currentTime;
+        if (!Number.isFinite(current)) return false;
+        const seekable = this.audio.seekable;
+        if (seekable && seekable.length > 0) {
+            const seekableEnd = seekable.end(seekable.length - 1);
+            if (Number.isFinite(seekableEnd) && seekableEnd - current > 30) return true;
+        }
+        if (this.maxObservedDuration - current > 30) return true;
+        const expected = this.expectedDuration;
+        if (expected >= 15 && expected - current > 15 && current < expected * 0.5) {
+            const duration = this.audio.duration;
+            if (
+                Number.isFinite(duration) &&
+                duration > 0 &&
+                (duration < expected / 3 || duration > expected * 3)
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private markPlaybackProgress(): void {

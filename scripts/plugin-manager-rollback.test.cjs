@@ -243,7 +243,12 @@ test('备份清单只提取当前音源包的 meta', () => {
     });
 });
 
-function createBridgeHarness({ initialFiles = [], beforeInitialize } = {}) {
+function createBridgeHarness({
+    initialFiles = [],
+    beforeInitialize,
+    resolveSourceName,
+    getUpdateAlert,
+} = {}) {
     const files = new Map(initialFiles);
     const directories = new Set();
     const scriptedHosts = [];
@@ -342,6 +347,7 @@ function createBridgeHarness({ initialFiles = [], beforeInitialize } = {}) {
 
     class FakeHost {
         constructor() {
+            this.delivered = false;
             scriptedHosts.push(this);
         }
 
@@ -363,7 +369,13 @@ function createBridgeHarness({ initialFiles = [], beforeInitialize } = {}) {
             ];
         }
 
-        takeUpdateAlert() {}
+        takeUpdateAlert() {
+            if (this.delivered || !getUpdateAlert) return undefined;
+            const alert = getUpdateAlert(this.code);
+            if (!alert) return undefined;
+            this.delivered = true;
+            return alert;
+        }
 
         terminate() {
             this.terminated = true;
@@ -373,7 +385,7 @@ function createBridgeHarness({ initialFiles = [], beforeInitialize } = {}) {
     const load = createLoader({
         '@infra/pluginManager/worker/lxPluginHost': { LxPluginHost: FakeHost },
         '@infra/pluginManager/common/lxSourceNameResolver': {
-            resolveLxSourceName: () => '测试音源',
+            resolveLxSourceName: resolveSourceName ?? (() => '测试音源'),
         },
         './pluginManager/localPlugin': {
             default: { platform: 'local' },
@@ -681,6 +693,83 @@ test('激活音源配置写失败时回滚本次替换，当前版本仍可用',
     );
 });
 
+test('音源更新通知透传 sourceHash、version、log 与 updateUrl，本地文件替换保留元信息与回退', async (t) => {
+    const localNewFile = '/downloads/manual-v2.js';
+    const harness = createBridgeHarness({
+        initialFiles: [[localNewFile, '2.0.0 manual-new']],
+        getUpdateAlert: (code) =>
+            code.startsWith('1.0.0')
+                ? {
+                      log: '修复接口失效\n请下载最新版',
+                      updateUrl: 'https://example.invalid/releases/v2',
+                  }
+                : undefined,
+    });
+    t.after(harness.cleanup);
+
+    const notices = [];
+    const unsubscribe = harness.bridge.onPluginUpdateAlert((notice) => notices.push(notice));
+    t.after(unsubscribe);
+
+    assert.equal((await harness.bridge.installPluginFromCode('1.0.0 manual-old')).success, true);
+    const [current] = await customPlugins(harness.bridge);
+
+    assert.equal(notices.length, 1);
+    assert.deepEqual(plain(notices[0]), {
+        sourceHash: current.sourceHash,
+        sourceName: '测试音源',
+        version: '1.0.0',
+        log: '修复接口失效\n请下载最新版',
+        updateUrl: 'https://example.invalid/releases/v2',
+    });
+
+    await harness.bridge.setPluginMeta(current.hash, {
+        order: 30,
+        userVariables: { key: 'secret-value' },
+        sourceRedirectPlatform: 'wy',
+    });
+
+    // 选择完全相同的脚本时拒绝重复替换
+    const sameFile = '/downloads/same-v1.js';
+    harness.files.set(sameFile, '1.0.0 manual-old');
+    const identicalResult = await harness.bridge.replacePlugin(current.sourceHash, sameFile);
+    assert.equal(identicalResult.success, false);
+
+    // 人工选择下载好的本地新版 .js 替换
+    const replaceResult = await harness.bridge.replacePlugin(current.sourceHash, localNewFile);
+    assert.equal(replaceResult.success, true);
+    assert.equal(replaceResult.version, '2.0.0');
+
+    const [replaced] = await customPlugins(harness.bridge);
+    assert.equal(replaced.version, '2.0.0');
+    assert.equal(await harness.bridge.getActiveSourceHash(), replaced.sourceHash);
+
+    const meta = await harness.bridge.getAllPluginMeta();
+    assert.deepEqual(plain(meta[replaced.hash]), {
+        order: 30,
+        userVariables: { key: 'secret-value' },
+        sourceRedirectPlatform: 'wy',
+    });
+
+    const rollbackInfo = await harness.bridge.getPluginRollbackInfo(replaced.sourceHash);
+    assert.equal(rollbackInfo.available, true);
+    assert.equal(rollbackInfo.version, '1.0.0');
+});
+
+test('跨版本同名本地安装自动替换旧版，不留下重复音源', async (t) => {
+    const harness = createBridgeHarness({
+        resolveSourceName: (code) => `野花 v${code.split(/\s+/)[0]}`,
+    });
+    t.after(harness.cleanup);
+
+    assert.equal((await harness.bridge.installPluginFromCode('1.0.0 old')).success, true);
+    assert.equal((await harness.bridge.installPluginFromCode('2.0.0 new')).success, true);
+
+    const all = await customPlugins(harness.bridge);
+    assert.equal(all.length, 1);
+    assert.equal(all[0].version, '2.0.0');
+});
+
 test('播放确认后的整包激活同步更新 enabled；配置失败回滚整包 meta 与默认音源', async (t) => {
     const oldPath = installedPluginPath('old-source.js');
     const newPath = installedPluginPath('new-source.js');
@@ -762,4 +851,81 @@ test('旧文件无法移出扫描目录时回滚本次替换，不留下重复�
         ).length,
         1,
     );
+});
+
+test('音源更新通知透传 sourceHash、version、log 与 updateUrl，本地文件替换保留元信息与回退', async (t) => {
+    const localNewFile = '/downloads/manual-v2.js';
+    const harness = createBridgeHarness({
+        initialFiles: [[localNewFile, '2.0.0 manual-new']],
+        getUpdateAlert: (code) =>
+            code.startsWith('1.0.0')
+                ? {
+                      log: '修复接口失效\n请下载最新版',
+                      updateUrl: 'https://example.invalid/releases/v2',
+                  }
+                : undefined,
+    });
+    t.after(harness.cleanup);
+
+    const notices = [];
+    const unsubscribe = harness.bridge.onPluginUpdateAlert((notice) => notices.push(notice));
+    t.after(unsubscribe);
+
+    assert.equal((await harness.bridge.installPluginFromCode('1.0.0 manual-old')).success, true);
+    const [current] = await customPlugins(harness.bridge);
+
+    assert.equal(notices.length, 1);
+    assert.deepEqual(plain(notices[0]), {
+        sourceHash: current.sourceHash,
+        sourceName: '测试音源',
+        version: '1.0.0',
+        log: '修复接口失效\n请下载最新版',
+        updateUrl: 'https://example.invalid/releases/v2',
+    });
+
+    await harness.bridge.setPluginMeta(current.hash, {
+        order: 30,
+        userVariables: { key: 'secret-value' },
+        sourceRedirectPlatform: 'wy',
+    });
+
+    // 选择完全相同的脚本时拒绝重复替换
+    const sameFile = '/downloads/same-v1.js';
+    harness.files.set(sameFile, '1.0.0 manual-old');
+    const identicalResult = await harness.bridge.replacePlugin(current.sourceHash, sameFile);
+    assert.equal(identicalResult.success, false);
+
+    // 人工选择下载好的本地新版 .js 替换
+    const replaceResult = await harness.bridge.replacePlugin(current.sourceHash, localNewFile);
+    assert.equal(replaceResult.success, true);
+    assert.equal(replaceResult.version, '2.0.0');
+
+    const [replaced] = await customPlugins(harness.bridge);
+    assert.equal(replaced.version, '2.0.0');
+    assert.equal(await harness.bridge.getActiveSourceHash(), replaced.sourceHash);
+
+    const meta = await harness.bridge.getAllPluginMeta();
+    assert.deepEqual(plain(meta[replaced.hash]), {
+        order: 30,
+        userVariables: { key: 'secret-value' },
+        sourceRedirectPlatform: 'wy',
+    });
+
+    const rollbackInfo = await harness.bridge.getPluginRollbackInfo(replaced.sourceHash);
+    assert.equal(rollbackInfo.available, true);
+    assert.equal(rollbackInfo.version, '1.0.0');
+});
+
+test('跨版本同名本地安装自动替换旧版，不留下重复音源', async (t) => {
+    const harness = createBridgeHarness({
+        resolveSourceName: (code) => `野花 v${code.split(/\s+/)[0]}`,
+    });
+    t.after(harness.cleanup);
+
+    assert.equal((await harness.bridge.installPluginFromCode('1.0.0 old')).success, true);
+    assert.equal((await harness.bridge.installPluginFromCode('2.0.0 new')).success, true);
+
+    const all = await customPlugins(harness.bridge);
+    assert.equal(all.length, 1);
+    assert.equal(all[0].version, '2.0.0');
 });

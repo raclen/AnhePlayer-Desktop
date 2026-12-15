@@ -368,4 +368,74 @@
         justify-content: flex-end;
         gap: var(--space-2);
     }
+
+    // ── 音源更新弹窗 ──
+
+    &__update-alert {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+    }
+
+    &__update-log {
+        padding: var(--space-3) var(--space-4);
+        border-radius: var(--radius-control);
+        background: var(--color-fill-subtle);
+        font-size: var(--text-body-size);
+        line-height: var(--text-body-leading);
+        color: var(--color-text-primary);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 220px;
+        overflow-y: auto;
+        user-select: text;
+    }
+
+    &__update-url-box {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+        padding: var(--space-3);
+        border-radius: var(--radius-control);
+        background: var(--color-bg-surface);
+        border: 1px solid var(--color-border-subtle);
+    }
+
+    &__update-url-label {
+        font-size: var(--text-caption-size);
+        color: var(--color-text-muted);
+    }
+
+    &__update-url-row {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+    }
+
+    &__update-url-text {
+        flex: 1;
+        min-width: 0;
+        font-size: var(--text-caption-size);
+        color: var(--color-text-brand);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        user-select: text;
+    }
+
+    &__update-error {
+        font-size: var(--text-label-size);
+        line-height: var(--text-body-leading);
+        color: var(--color-status-danger-text);
+        overflow-wrap: anywhere;
+    }
+
+    &__update-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        gap: var(--space-3);
+        flex-wrap: wrap;
+    }
 }

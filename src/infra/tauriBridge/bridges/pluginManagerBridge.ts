@@ -77,6 +77,40 @@ const PLUGIN_CACHE_STORAGE_KEY = 'anhe-player-plugin-cache';
 
 type UpdateAlertListener = (notice: LxPluginUpdateNotice) => void;
 
+export interface IPluginReplaceResult {
+    success: boolean;
+    message?: string;
+    version?: string;
+    sourceHash?: string;
+    sourceName?: string;
+}
+
+/** 非规范 semver（如日期或自定义标签）不应导致安装/更新比较抛出异常。 */
+function safeCompareVersions(
+    first: string,
+    second: string,
+    operator: '>' | '>=' | '<' | '<=' | '=',
+): boolean {
+    try {
+        return compare(first, second, operator);
+    } catch {
+        return false;
+    }
+}
+
+/** 剥离 resolveLxSourceName 自动附加的 ` v<version>` 后缀，便于跨版本同名替换。 */
+function getBaseSourceName(sourceName: string | undefined, version?: string): string {
+    const name = (sourceName || '').trim();
+    if (!name || name === '自定义音源') return name;
+    if (version) {
+        const suffix = ` v${version.replace(/^v/i, '')}`;
+        if (name.endsWith(suffix)) {
+            return name.slice(0, -suffix.length).trim();
+        }
+    }
+    return name;
+}
+
 function logLxDiagnostic(sourceHash: string, entry: LxWorkerDiagnostic): void {
     (window as any)[LOGGER_KEY]?.log({
         source: 'renderer',
@@ -493,6 +527,7 @@ class TauriPluginManagerService {
                     for (const loaded of parsed.plugins) {
                         if (!this.plugins.has(loaded.hash)) this.plugins.set(loaded.hash, loaded);
                     }
+                    this.flushUpdateAlerts();
                 }
                 this.loadFailures.delete(fileId);
                 return true;
@@ -747,20 +782,28 @@ class TauriPluginManagerService {
             const resolvedSourceName =
                 loadedPlugins[0].delegate.sourceName ||
                 resolveLxSourceName(code, originalUrlOrPath || '');
+            const nextVersion = loadedPlugins[0].delegate.version;
+            const resolvedBaseName = getBaseSourceName(resolvedSourceName, nextVersion);
             const skipVersionCheck = await this.getConfigByKey('plugin.notCheckPluginVersion');
-            const sameNamedEntries = Array.from(this.plugins.values()).filter(
-                (p) => !this.isBuiltinPlugin(p) && p.delegate.sourceName === resolvedSourceName,
-            );
+            const sameNamedEntries = Array.from(this.plugins.values()).filter((p) => {
+                if (this.isBuiltinPlugin(p)) return false;
+                if (resolvedBaseName && resolvedBaseName !== '自定义音源') {
+                    return (
+                        getBaseSourceName(p.delegate.sourceName, p.delegate.version) ===
+                        resolvedBaseName
+                    );
+                }
+                return p.delegate.sourceName === resolvedSourceName;
+            });
 
             if (sameNamedEntries.length > 0) {
                 // 同版可重新导入修正版脚本；默认禁止降级。
                 const existingVersion = sameNamedEntries[0].delegate.version;
-                const nextVersion = loadedPlugins[0].delegate.version;
                 if (
                     !skipVersionCheck &&
                     existingVersion &&
                     nextVersion &&
-                    compare(existingVersion, nextVersion, '>')
+                    safeCompareVersions(existingVersion, nextVersion, '>')
                 ) {
                     return {
                         success: false,
@@ -797,6 +840,7 @@ class TauriPluginManagerService {
         }
 
         this.onPluginListChanged();
+        this.flushUpdateAlerts();
         return { success: true };
     }
 
@@ -866,21 +910,44 @@ class TauriPluginManagerService {
         }
 
         this.onPluginListChanged();
+        this.flushUpdateAlerts();
         return { success: true };
     }
 
     /** 更新单个插件：先下载验证新版本，成功后再替换旧版本 */
-    public async updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
+    public async updatePlugin(hash: string): Promise<IPluginReplaceResult> {
         this.sourceSelectionEpoch++;
         return this.runMutation(() => this.updatePluginInternal(hash));
     }
 
-    private async updatePluginInternal(
-        hash: string,
-    ): Promise<{ success: boolean; message?: string }> {
+    /** 人工选择本地脚本文件或网络链接替换指定音源，保留元信息与单代回退备份。 */
+    public async replacePlugin(
+        targetSourceHash: string,
+        urlOrPath: string,
+    ): Promise<IPluginReplaceResult> {
+        this.sourceSelectionEpoch++;
+        return this.runMutation(() => this.replacePluginInternal(targetSourceHash, urlOrPath));
+    }
+
+    /** 直接以脚本文本替换指定音源（如拖拽安装场景）。 */
+    public async replacePluginFromCode(
+        targetSourceHash: string,
+        code: string,
+    ): Promise<IPluginReplaceResult> {
+        this.sourceSelectionEpoch++;
+        return this.runMutation(() => this.replacePluginFromCodeInternal(targetSourceHash, code));
+    }
+
+    private findLoadedPlugin(hashOrSourceHash: string): ILoadedPlugin | undefined {
+        return (
+            this.plugins.get(hashOrSourceHash) ?? this.getPluginsBySourceHash(hashOrSourceHash)[0]
+        );
+    }
+
+    private async updatePluginInternal(hash: string): Promise<IPluginReplaceResult> {
         await this.pluginsReadyPromise;
 
-        const loaded = this.plugins.get(hash);
+        const loaded = this.findLoadedPlugin(hash);
         if (!loaded) {
             return { success: false, message: 'Plugin not found' };
         }
@@ -891,6 +958,87 @@ class TauriPluginManagerService {
             return { success: false, message: 'Plugin has no srcUrl for update' };
         }
 
+        try {
+            const newCode = await this.downloadText(this.addRandomHash(srcUrl));
+            return await this.replaceSourceGroupWithCode(loaded, newCode, {
+                checkVersion: true,
+            });
+        } catch (err: any) {
+            console.error('[PluginManager] Update failed:', err);
+            return { success: false, message: err?.message ?? 'Unknown error' };
+        }
+    }
+
+    private async replacePluginInternal(
+        targetSourceHash: string,
+        urlOrPath: string,
+    ): Promise<IPluginReplaceResult> {
+        await this.pluginsReadyPromise;
+
+        if (!urlOrPath) {
+            return { success: false, message: 'Empty plugin path' };
+        }
+
+        const loaded = this.findLoadedPlugin(targetSourceHash);
+        if (!loaded) {
+            return { success: false, message: '未找到要替换的音源' };
+        }
+
+        try {
+            let newCode: string;
+            if (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')) {
+                newCode = await this.downloadText(this.addRandomHash(urlOrPath));
+            } else {
+                const content = await fsReadText(urlOrPath);
+                if (content === null) {
+                    return { success: false, message: '无法读取所选脚本文件' };
+                }
+                newCode = content;
+            }
+
+            return await this.replaceSourceGroupWithCode(loaded, newCode, {
+                checkVersion: false,
+                identicalMessage: '所选脚本与当前版本相同，无需替换',
+                duplicateMessage: '该版本的音源已存在，请先卸载重复项或选择其他文件',
+            });
+        } catch (err: any) {
+            console.error('[PluginManager] Replace failed:', err);
+            return { success: false, message: err?.message ?? 'Unknown error' };
+        }
+    }
+
+    private async replacePluginFromCodeInternal(
+        targetSourceHash: string,
+        code: string,
+    ): Promise<IPluginReplaceResult> {
+        await this.pluginsReadyPromise;
+
+        const loaded = this.findLoadedPlugin(targetSourceHash);
+        if (!loaded) {
+            return { success: false, message: '未找到要替换的音源' };
+        }
+
+        return this.replaceSourceGroupWithCode(loaded, code, {
+            checkVersion: false,
+            identicalMessage: '所选脚本与当前版本相同，无需替换',
+            duplicateMessage: '该版本的音源已存在，请先卸载重复项或选择其他文件',
+        });
+    }
+
+    private async replaceSourceGroupWithCode(
+        loaded: ILoadedPlugin,
+        newCode: string,
+        options: {
+            checkVersion: boolean;
+            identicalMessage?: string;
+            duplicateMessage?: string;
+        },
+    ): Promise<IPluginReplaceResult> {
+        const sourceGroup = this.getPluginsBySourceHash(loaded.sourceHash);
+        if (sourceGroup.some((item) => this.isBuiltinPlugin(item))) {
+            return { success: false, message: 'Cannot replace builtin plugin' };
+        }
+
         let candidateHost: LxPluginHost | null = null;
         let candidateStagingPath: string | undefined;
         let candidateFinalPath: string | undefined;
@@ -898,12 +1046,21 @@ class TauriPluginManagerService {
         let committed = false;
 
         try {
-            // 先下载并在隔离沙箱验证新版本
-            const newCode = await this.downloadText(this.addRandomHash(srcUrl));
             const newSourceHash = await computeHash(newCode);
-
-            if (!newSourceHash || newSourceHash === loaded.sourceHash) {
-                return { success: false, message: 'No update available' };
+            if (!newSourceHash) {
+                return { success: false, message: 'Empty plugin code' };
+            }
+            if (newSourceHash === loaded.sourceHash) {
+                return {
+                    success: false,
+                    message: options.identicalMessage ?? 'No update available',
+                };
+            }
+            if (this.getPluginsBySourceHash(newSourceHash).length > 0) {
+                return {
+                    success: false,
+                    message: options.duplicateMessage ?? 'Plugin version already installed',
+                };
             }
 
             const finalPath = joinPath(this.pluginBasePath, `${nanoid()}.js`);
@@ -918,29 +1075,34 @@ class TauriPluginManagerService {
             }
             candidateHost = testPlugins[0].host;
 
-            // 版本比较（如有版本号，可通过配置跳过）
-            const skipVersionCheck =
-                (await this.getConfigByKey('plugin.notCheckPluginVersion')) ?? false;
-            if (!skipVersionCheck) {
-                for (const current of sourceGroup) {
-                    const next = testPlugins.find(
-                        (it) => it.delegate.platform === current.delegate.platform,
-                    );
-                    if (
-                        current.delegate.version &&
-                        next?.delegate.version &&
-                        compare(current.delegate.version, next.delegate.version, '>=')
-                    ) {
-                        return {
-                            success: false,
-                            message: `Current ${current.delegate.version} >= new ${next.delegate.version}`,
-                        };
+            if (options.checkVersion) {
+                const skipVersionCheck =
+                    (await this.getConfigByKey('plugin.notCheckPluginVersion')) ?? false;
+                if (!skipVersionCheck) {
+                    for (const current of sourceGroup) {
+                        const next = testPlugins.find(
+                            (it) => it.delegate.platform === current.delegate.platform,
+                        );
+                        if (
+                            current.delegate.version &&
+                            next?.delegate.version &&
+                            safeCompareVersions(
+                                current.delegate.version,
+                                next.delegate.version,
+                                '>=',
+                            )
+                        ) {
+                            return {
+                                success: false,
+                                message: `Current ${current.delegate.version} >= new ${next.delegate.version}`,
+                            };
+                        }
                     }
                 }
             }
 
             if (
-                this.plugins.get(hash) !== loaded ||
+                this.plugins.get(loaded.hash) !== loaded ||
                 this.getPluginsBySourceHash(newSourceHash).length
             ) {
                 return { success: false, message: 'Plugin changed while updating' };
@@ -989,9 +1151,14 @@ class TauriPluginManagerService {
             committed = true;
             candidateHost = null;
             candidateStagingPath = undefined;
-            return { success: true };
+            return {
+                success: true,
+                version: testPlugins.find((item) => item.delegate.version)?.delegate.version,
+                sourceHash: newSourceHash,
+                sourceName: testPlugins[0].delegate.sourceName,
+            };
         } catch (err: any) {
-            console.error('[PluginManager] Update failed:', err);
+            console.error('[PluginManager] Replace source failed:', err);
             return { success: false, message: err?.message ?? 'Unknown error' };
         } finally {
             candidateHost?.terminate();
@@ -1351,13 +1518,19 @@ class TauriPluginManagerService {
 
     private flushUpdateAlerts(): void {
         if (!this.updateAlertListeners.size) return;
-        for (const { host, delegate } of this.plugins.values()) {
+        for (const { host, delegate, sourceHash } of this.plugins.values()) {
             const notice = host?.takeUpdateAlert();
             if (!notice) continue;
             const sourceName = (delegate.sourceName || '').slice(0, 100);
             for (const cb of this.updateAlertListeners) {
                 try {
-                    cb({ sourceName, log: notice.log });
+                    cb({
+                        sourceHash,
+                        sourceName,
+                        version: delegate.version,
+                        log: notice.log,
+                        updateUrl: notice.updateUrl,
+                    });
                 } catch {
                     // 更新提示不影响音源安装或播放。
                 }
@@ -1744,6 +1917,7 @@ class TauriPluginManagerService {
                 this.terminateSourceGroupHosts(params.currentGroup);
                 await this.removeRollbackBackup(params.replacedRollbackEntry);
                 this.onPluginListChanged();
+                this.flushUpdateAlerts();
             } catch (err) {
                 console.error('[PluginManager] Post-commit cleanup failed:', err);
             }
@@ -2056,6 +2230,10 @@ export function registerTauriPluginManagerBridge(): void {
         installPluginFromCode: (code: string) => service.installPluginFromCode(code),
         uninstallPlugin: (hash: string) => service.uninstallPlugin(hash),
         updatePlugin: (hash: string) => service.updatePlugin(hash),
+        replacePlugin: (targetSourceHash: string, urlOrPath: string) =>
+            service.replacePlugin(targetSourceHash, urlOrPath),
+        replacePluginFromCode: (targetSourceHash: string, code: string) =>
+            service.replacePluginFromCode(targetSourceHash, code),
         getPluginRollbackInfo: (sourceHash: string) => service.getPluginRollbackInfo(sourceHash),
         rollbackPlugin: (sourceHash: string) => service.rollbackPlugin(sourceHash),
         updateAllPlugins: () => service.updateAllPlugins(),

@@ -22,6 +22,8 @@ import {
     pluginMetaAtom,
     pluginAvailabilityAtom,
     activeSourceHashAtom,
+    pluginUpdateAlertsAtom,
+    pluginUpdateAlertQueueAtom,
 } from './store';
 import { sortByPluginOrder } from '../common/sortByOrder';
 
@@ -41,6 +43,12 @@ export const usePluginAvailability = () => useAtomValue(pluginAvailabilityAtom);
 
 /** 订阅当前激活的音源哈希 */
 export const useActiveSourceHash = () => useAtomValue(activeSourceHashAtom);
+
+/** 订阅音源更新提示（按 sourceHash 索引） */
+export const usePluginUpdateAlerts = () => useAtomValue(pluginUpdateAlertsAtom);
+
+/** 订阅待弹窗处理的音源更新队列 */
+export const usePluginUpdateAlertQueue = () => useAtomValue(pluginUpdateAlertQueueAtom);
 
 // ─── 派生 Hooks ───
 // 注意：派生 hook 同时订阅 pluginsAtom 和 pluginMetaAtom，

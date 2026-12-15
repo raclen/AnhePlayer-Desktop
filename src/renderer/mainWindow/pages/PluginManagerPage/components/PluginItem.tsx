@@ -1,7 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, HelpCircle, RotateCcw, Trash2 } from 'lucide-react';
+import {
+    ArrowUpCircle,
+    GripVertical,
+    HelpCircle,
+    RefreshCw,
+    RotateCcw,
+    Trash2,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Badge } from '@renderer/mainWindow/components/ui/Badge';
@@ -9,7 +16,9 @@ import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import pluginManager from '@infra/pluginManager/renderer';
-import type { ISourceGroup } from '@infra/pluginManager/renderer/hooks';
+import { usePluginUpdateAlerts, type ISourceGroup } from '@infra/pluginManager/renderer/hooks';
+import systemUtil from '@infra/systemUtil/renderer';
+import { clearDismissedUpdateAlert } from '@renderer/mainWindow/common/pluginUpdateAlerts';
 import type { IPluginRollbackInfo } from '@infra/pluginManager/common/pluginRollback';
 import type {
     IPluginAvailabilityResult,
@@ -158,6 +167,10 @@ const PluginItemInfo = memo(function PluginItemInfo({
 }: PluginItemProps) {
     const { t } = useTranslation();
     const mainDelegate = sourceGroup.delegates[0];
+    const updateAlerts = usePluginUpdateAlerts();
+    const hasUpdateAlert = Boolean(updateAlerts[sourceGroup.sourceHash]);
+    const [replacing, setReplacing] = useState(false);
+    const replacingRef = useRef(false);
     const [rollbackInfo, setRollbackInfo] = useState<IPluginRollbackInfo>({
         available: false,
     });
@@ -204,6 +217,59 @@ const PluginItemInfo = memo(function PluginItemInfo({
             },
         });
     }, [sourceGroup.sourceHash, sourceGroup.name, t]);
+
+    const handleOpenUpdateAlert = useCallback(() => {
+        showModal('PluginUpdateAlertModal', { sourceHash: sourceGroup.sourceHash });
+    }, [sourceGroup.sourceHash]);
+
+    const handleReplace = useCallback(async () => {
+        if (replacingRef.current) return;
+
+        let filePath: string | undefined;
+        try {
+            const picked = await systemUtil.showOpenDialog({
+                title: t('plugin.choose_replace_script'),
+                buttonLabel: t('plugin.replace_action'),
+                filters: [
+                    {
+                        extensions: ['js'],
+                        name: t('plugin.anhe_player_plugin'),
+                    },
+                ],
+                properties: ['openFile'],
+            });
+            if (picked.canceled || !picked.filePaths.length) return;
+            filePath = picked.filePaths[0];
+        } catch (err: any) {
+            showToast(err?.message ?? t('plugin.replace_failed_generic'), { type: 'warn' });
+            return;
+        }
+
+        replacingRef.current = true;
+        setReplacing(true);
+        try {
+            const result = await pluginManager.replacePlugin(sourceGroup.sourceHash, filePath);
+            if (result.success) {
+                clearDismissedUpdateAlert(sourceGroup.sourceHash);
+                const displayName = result.sourceName || sourceGroup.name;
+                showToast(
+                    result.version
+                        ? t('plugin.replace_success_version', {
+                              name: displayName,
+                              version: result.version.replace(/^v/i, ''),
+                          })
+                        : t('plugin.replace_success', { name: displayName }),
+                );
+            } else {
+                showToast(result.message ?? t('plugin.replace_failed_generic'), { type: 'warn' });
+            }
+        } catch (err: any) {
+            showToast(err?.message ?? t('plugin.replace_failed_generic'), { type: 'warn' });
+        } finally {
+            replacingRef.current = false;
+            setReplacing(false);
+        }
+    }, [sourceGroup.name, sourceGroup.sourceHash, t]);
 
     const handleRollback = useCallback(() => {
         if (!rollbackInfo.available) return;
@@ -275,6 +341,27 @@ const PluginItemInfo = memo(function PluginItemInfo({
             </div>
 
             <div className="p-plugin-manager__item-right">
+                {hasUpdateAlert && (
+                    <Button
+                        variant="secondary"
+                        size="sm"
+                        className="p-plugin-manager__update-btn"
+                        icon={<ArrowUpCircle size={14} />}
+                        onClick={handleOpenUpdateAlert}
+                    >
+                        {t('plugin.update_available')}
+                    </Button>
+                )}
+                <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<RefreshCw size={14} />}
+                    loading={replacing}
+                    onClick={handleReplace}
+                    title={t('plugin.replace_with_file')}
+                >
+                    {t('plugin.replace_action')}
+                </Button>
                 {rollbackInfo.available && (
                     <Button
                         variant="secondary"

@@ -7,6 +7,7 @@
 
 import { atom, getDefaultStore } from 'jotai';
 import type { IPluginLoadFailure, IPluginMetaAll } from '@appTypes/infra/pluginManager';
+import type { LxPluginUpdateNotice } from '../common/lxRuntime';
 
 export const store = getDefaultStore();
 
@@ -50,3 +51,9 @@ export const pluginAvailabilityAtom = atom<Record<string, IPluginAvailabilityRes
 
 /** 当前激活的音源源文件哈希 */
 export const activeSourceHashAtom = atom<string>('');
+
+/** 音源脚本发出的更新提示（按 sourceHash 索引，供弹窗与管理页展示） */
+export const pluginUpdateAlertsAtom = atom<Record<string, LxPluginUpdateNotice>>({});
+
+/** 等待弹窗展示的音源 sourceHash 队列 */
+export const pluginUpdateAlertQueueAtom = atom<string[]>([]);

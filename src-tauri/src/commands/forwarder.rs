@@ -378,6 +378,14 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
     }
     if icy.is_some() {
         out_headers.push(tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap());
+    } else if status == 206
+        && response.headers().get("content-range").is_some()
+        && response.headers().get("accept-ranges").is_none()
+    {
+        // 206 分段响应补全 Accept-Ranges，避免 Safari / WebKit 的 FLAC 媒体管线误判时长或提前结束。
+        if let Ok(header) = tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]) {
+            out_headers.push(header);
+        }
     }
     for (name, value) in response.headers() {
         let lower = name.as_str().to_ascii_lowercase();

@@ -10,27 +10,17 @@
 import { compare } from 'compare-versions';
 import appConfig from '@infra/appConfig/renderer';
 import backup from '@infra/backup/renderer';
-import i18n from '@infra/i18n/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import { syncKV } from '@renderer/common/kvStore';
+import { handleIncomingPluginUpdateAlert } from '@renderer/mainWindow/common/pluginUpdateAlerts';
 import { setPendingUpdate } from '@renderer/mainWindow/common/updateNotice';
-import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { checkLegacyMigration } from '@renderer/mainWindow/core/legacyMigration';
 
 export function runPostBootstrapTasks(): void {
-    pluginManager.onPluginUpdateAlert(({ sourceName, log }) => {
-        // 第三方说明只作为文本显示，不渲染 HTML、自动打开链接或写入日志。
-        showToast(
-            i18n.t('plugin.update_notice', {
-                name: sourceName,
-                interpolation: { escapeValue: false },
-            }),
-            {
-                description: log,
-                duration: 12_000,
-            },
-        );
+    pluginManager.onPluginUpdateAlert((notice) => {
+        // 第三方说明只作为纯文本在弹窗中展示，不渲染 HTML、不自动打开链接。
+        handleIncomingPluginUpdateAlert(notice);
     });
     autoUpdatePlugins();
     checkAppUpdate();

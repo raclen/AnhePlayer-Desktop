@@ -60,6 +60,7 @@ export interface PlaybackMediaIssue {
         | 'play-rejected'
         | 'startup-no-progress'
         | 'playback-stalled'
+        | 'premature-ended'
         | 'unsupported-resource'
         | 'fetch-error'
         | 'hls-error';

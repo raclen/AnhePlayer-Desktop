@@ -54,8 +54,7 @@
         display: flex;
         align-items: center;
         gap: var(--space-3);
-        width: 270px;
-        flex-shrink: 0;
+        flex: 0 1 270px;
         min-width: 0;
     }
 
@@ -161,7 +160,7 @@
     // ── 中间: 播放控制 ──
 
     &__center {
-        flex: 1;
+        flex: 1 0 auto;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -171,7 +170,8 @@
     // ── 右侧: 工具 ──
 
     &__right {
-        width: 240px;
+        min-width: 240px;
+        width: auto;
         flex-shrink: 0;
         display: flex;
         align-items: center;
@@ -189,6 +189,7 @@
         padding: 4px 6px;
         line-height: 1;
         letter-spacing: 0;
+        white-space: nowrap;
         flex-shrink: 0;
         cursor: pointer;
         transition:

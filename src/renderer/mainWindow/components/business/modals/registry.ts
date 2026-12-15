@@ -16,6 +16,7 @@ import NeteaseSheetUpdateModal from './NeteaseSheetUpdateModal';
 import PluginUserVariableModal from './PluginModal/PluginUserVariableModal';
 import PluginDescriptionModal from './PluginModal/PluginDescriptionModal';
 import PluginSourceRedirectModal from './PluginModal/PluginSourceRedirectModal';
+import PluginUpdateAlertModal from './PluginModal/PluginUpdateAlertModal';
 import AddMusicToSheetModal from './AddMusicToSheetModal';
 import CreateSheetModal from './CreateSheetModal';
 import RenameSheetModal from './RenameSheetModal';
@@ -38,6 +39,7 @@ export const modalRegistry = {
     PluginUserVariableModal,
     PluginDescriptionModal,
     PluginSourceRedirectModal,
+    PluginUpdateAlertModal,
     AddMusicToSheetModal,
     CreateSheetModal,
     RenameSheetModal,

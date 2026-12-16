@@ -1,6 +1,10 @@
 import { readLxUpdateUrl, type LxPluginUpdateNotice } from '@infra/pluginManager/common/lxRuntime';
 import pluginManager from '@infra/pluginManager/renderer';
+import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { syncKV } from '@renderer/common/kvStore';
+
+/** 本次运行内已经弹过提示的更新指纹，避免同一次更新重复打断用户。 */
+const promptedUpdateAlerts = new Set<string>();
 
 export function getUpdateAlertFingerprint(
     notice: Pick<LxPluginUpdateNotice, 'log' | 'updateUrl'>,
@@ -56,6 +60,20 @@ export function handleIncomingPluginUpdateAlert(notice: LxPluginUpdateNotice): v
         updateUrl: notice.updateUrl ? readLxUpdateUrl(notice.updateUrl) : undefined,
     };
 
-    // 通知只更新管理页状态，由用户点击当前音源旁的提示图标查看详情。
-    pluginManager.recordPluginUpdateAlert(safeNotice);
+    const activeSourceHash = pluginManager.getActiveSourceHash();
+    const promptKey = `${safeNotice.sourceHash}\n${getUpdateAlertFingerprint(safeNotice)}`;
+    // 仅当前正在使用的音源、且该版本未勾选「忽略」时才自动弹出更新提示；
+    // 其余音源仍记录到管理页的状态中，由用户点击提示图标查看。
+    const shouldPrompt =
+        Boolean(activeSourceHash) &&
+        safeNotice.sourceHash === activeSourceHash &&
+        pluginManager.isSourceEnabled(safeNotice.sourceHash) &&
+        !isUpdateAlertDismissed(safeNotice) &&
+        !promptedUpdateAlerts.has(promptKey);
+
+    pluginManager.recordPluginUpdateAlert(safeNotice, { enqueue: shouldPrompt });
+    if (shouldPrompt) {
+        promptedUpdateAlerts.add(promptKey);
+        showModal('PluginUpdateAlertModal', {});
+    }
 }

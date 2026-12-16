@@ -20,23 +20,27 @@
     padding: var(--space-3) var(--space-4);
 
     &--artist {
-        width: 18%;
+        width: 14%;
     }
 
     &--album {
-        width: 16%;
+        width: 12%;
+    }
+
+    &--quality {
+        width: 76px;
     }
 
     &--size {
-        width: 120px;
+        width: 88px;
     }
 
     &--status {
-        width: 160px;
+        width: 132px;
     }
 
     &--actions {
-        width: 100px;
+        width: 84px;
         text-align: right;
     }
 }

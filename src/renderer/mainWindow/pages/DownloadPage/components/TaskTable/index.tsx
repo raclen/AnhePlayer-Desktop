@@ -24,6 +24,11 @@ const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
             </td>
             <td className="p-download__cell p-download__cell--artist">{task.artist}</td>
             <td className="p-download__cell p-download__cell--album">{task.album}</td>
+            <td className="p-download__cell p-download__cell--quality">
+                <span className="p-download__quality-badge">
+                    {t(`quality.${task.quality}_name`)}
+                </span>
+            </td>
             <td className="p-download__cell p-download__cell--size">
                 {task.totalBytes > 0 ? formatFileSize(task.totalBytes) : '-'}
             </td>
@@ -83,6 +88,9 @@ export function TaskTable({ tasks }: TaskTableProps) {
                     </th>
                     <th className="p-download__header-cell p-download__header-cell--album">
                         {t('download.col_album')}
+                    </th>
+                    <th className="p-download__header-cell p-download__header-cell--quality">
+                        {t('download.col_quality')}
                     </th>
                     <th className="p-download__header-cell p-download__header-cell--size">
                         {t('download.col_size')}

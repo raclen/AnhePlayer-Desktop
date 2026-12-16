@@ -165,17 +165,9 @@ export function useSortedSearchablePlugins(
     );
 }
 
-export const PLATFORM_LABEL_MAP: Record<string, string> = {
-    kw: '酷我音乐',
-    kg: '酷狗音乐',
-    tx: 'QQ音乐',
-    wy: '网易云音乐',
-    mg: '咪咕音乐',
-    qs: '汽水',
-    qishui: '汽水',
-    bili: 'B站',
-    local: '本地音乐',
-};
+import { PLATFORM_LABEL_MAP } from '@common/platformLabel';
+
+export { PLATFORM_LABEL_MAP };
 
 export interface ISourceGroup {
     sourceHash: string;

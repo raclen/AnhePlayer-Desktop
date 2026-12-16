@@ -23,6 +23,7 @@ import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import { tinykeys } from 'tinykeys';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
+import { getPlatformLabel } from '@common/platformLabel';
 import { RequestStatus } from '@common/constant';
 import { useCurrentMusic } from '../../../core/trackPlayer/hooks';
 import { Button } from '../../ui/Button';
@@ -57,6 +58,16 @@ export interface RowInteractionDetail {
     index: number;
     /** 当前生效的选中项列表（至少包含 item 自身） */
     selectedItems: IMusic.IMusicItemBase[];
+}
+
+/** 额外自定义列定义 */
+export interface SongTableExtraColumn {
+    id: string;
+    header: ReactNode;
+    width?: number | string;
+    align?: 'left' | 'center' | 'right';
+    cellClassName?: string;
+    render: (item: IMusic.IMusicItemBase, index: number) => ReactNode;
 }
 
 export interface SongTableProps {
@@ -142,6 +153,9 @@ export interface SongTableProps {
 
     /** 需要隐藏的列（标题列不可隐藏） */
     hideColumns?: HideableColumn[];
+
+    /** 额外自定义列（插入在平台/来源列之前） */
+    extraColumns?: SongTableExtraColumn[];
 
     /** 外部滚动容器元素（不传则自动查找 .l-app-shell__content 或回退到 window） */
     scrollParent?: HTMLElement;
@@ -326,6 +340,7 @@ export function SongTable({
     statusColumnWidth = 72,
     showActiveIndicator = true,
     hideColumns = appConfig.getConfigByKey('normal.musicListHideColumns'),
+    extraColumns,
     scrollParent: externalScrollParent,
     className,
 }: SongTableProps) {
@@ -444,19 +459,25 @@ export function SongTable({
             });
         }
 
+        if (extraColumns?.length) {
+            cols.push(...extraColumns);
+        }
+
         if (!hideSet.has('platform')) {
             cols.push({
                 id: 'platform',
                 header: t('media.platform'),
-                width: 88,
+                width: 96,
                 render: (item) => (
-                    <span className="song-table__platform-badge">{item.platform}</span>
+                    <span className="song-table__platform-badge">
+                        {getPlatformLabel(item.platform)}
+                    </span>
                 ),
             });
         }
 
         return cols;
-    }, [hideSet, t]);
+    }, [hideSet, extraColumns, t]);
 
     // ── colgroup（控制列宽） ──
     const colGroup = useMemo(

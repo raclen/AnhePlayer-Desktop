@@ -14,6 +14,7 @@
 
 import { useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import { useParams } from 'react-router';
 import { useAtomValue, useSetAtom } from 'jotai/react';
 import { useSortedSearchablePlugins } from '@infra/pluginManager/renderer/hooks';
@@ -159,7 +160,7 @@ export default function SearchPage() {
                         {availablePlugins.map((plugin) => (
                             <Chip
                                 key={plugin.hash}
-                                label={plugin.platform}
+                                label={getPlatformLabel(plugin.lxSourceKey || plugin.platform)}
                                 active={plugin.hash === activePluginHash}
                                 onClick={() => handlePluginChange(plugin.hash)}
                             />

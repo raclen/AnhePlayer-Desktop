@@ -804,6 +804,7 @@ function trackPlayer({
     prefetchNextAddress = false,
     globals = {},
     activateSourceGroup,
+    accountProvider,
 } = {}) {
     const clock = { ...virtualClock(), ...globals };
     const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
@@ -978,7 +979,7 @@ function trackPlayer({
         },
         '@infra/downloadManager/renderer': { isDownloaded: () => false },
         '@infra/fsUtil/renderer': {},
-        '@infra/neteaseAccount/renderer': {},
+        '@infra/neteaseAccount/renderer': { getMusicUrl: accountProvider },
         '@infra/tauriBridge/ipc': {},
         '@infra/appSync/renderer/main': {},
         '@infra/i18n/renderer': { t: (key) => key },
@@ -1038,6 +1039,82 @@ function trackPlayer({
         },
     };
 }
+
+// 直接验证取流编排，避免把音频起播确认混入账号降档与取消契约。
+function accountSourceFixture(provider) {
+    const account = { url: 'https://fixture.invalid/account', quality: 'standard' };
+    const fixture = trackPlayer({ provider, accountProvider: async () => account });
+    const music = { platform: 'wy', id: '1', title: '测试歌曲', artist: '测试者' };
+    const controller = new AbortController();
+    return {
+        ...fixture,
+        account,
+        controller,
+        resolve: (options) =>
+            fixture.player.resolveTrackSource(
+                music,
+                'high',
+                { signal: controller.signal, deadline: 8_000 },
+                options,
+            ),
+    };
+}
+
+test('网易云账号静默降档时优先采用所选插件的高音质', async () => {
+    const fixture = accountSourceFixture(async () => ({
+        url: 'https://fixture.invalid/high',
+        quality: 'high',
+    }));
+    const source = await fixture.resolve();
+    assert.equal(source.provider, 'plugin');
+    assert.equal(source.media.quality, 'high');
+});
+
+test('插件无地址、异常或同等低档时保留网易云账号保底', async () => {
+    for (const provider of [
+        async () => null,
+        async () => {
+            throw new Error('无可用插件地址');
+        },
+        async () => ({ url: 'https://fixture.invalid/low', quality: 'low' }),
+        async () => ({ url: 'https://fixture.invalid/standard', quality: 'standard' }),
+    ]) {
+        const fixture = accountSourceFixture(provider);
+        const source = await fixture.resolve();
+        assert.equal(source.provider, 'netease-account');
+        assert.equal(source.media.url, fixture.account.url);
+    }
+});
+
+test('显式请求高音质时插件失败不能误接收低档账号保底', async () => {
+    let order;
+    const fixture = accountSourceFixture(async (params) => {
+        order = Array.from(params.qualityOrder);
+        return null;
+    });
+    await assert.rejects(fixture.resolve({ explicitQuality: true }));
+    assert.deepEqual(order, ['high']);
+});
+
+test('账号保底等待插件时取消，迟到插件结果不能把取消变成保底成功', async () => {
+    let pluginSignal;
+    let finishPlugin;
+    const fixture = accountSourceFixture((params) => {
+        pluginSignal = params.signal;
+        return new Promise((resolve) => {
+            finishPlugin = resolve;
+        });
+    });
+    const pending = fixture.resolve();
+    const rejected = assert.rejects(pending, (error) => error.message.includes('cancelled'));
+    await flush();
+    assert.ok(pluginSignal);
+    fixture.controller.abort();
+    await rejected;
+    assert.equal(pluginSignal.aborted, true);
+    finishPlugin({ url: 'https://fixture.invalid/late', quality: 'high' });
+    await flush();
+});
 
 test('首选插件优先命中当前脚本包，可用入口中只有同目录才可复用歌曲 ID', () => {
     const preferred = { hash: 'primary', platform: 'QQ音乐', lxSourceKey: 'tx' };

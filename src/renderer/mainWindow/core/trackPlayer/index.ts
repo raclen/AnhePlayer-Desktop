@@ -2213,6 +2213,7 @@ class TrackPlayer {
             );
             if (local)
                 return { media: local, music, provider: 'downloaded', requestedQuality: quality };
+            let accountFallback: TrackSource | null = null;
             if (music.platform === 'wy') {
                 const account = await withinPlaybackWindow(stage, ACCOUNT_RESOLVE_BUDGET_MS, () =>
                     neteaseAccount.getMusicUrl(String(music.id), quality),
@@ -2226,19 +2227,38 @@ class TrackPlayer {
                     return null;
                 });
                 if (account?.url && (!options.explicitQuality || account.quality === quality)) {
-                    return {
+                    accountFallback = {
                         media: account,
                         music,
                         provider: 'netease-account',
                         requestedQuality: quality,
                     };
+                    const requestedRank = QUALITY_KEYS.indexOf(quality);
+                    const accountRank = QUALITY_KEYS.indexOf(account.quality);
+                    // 网易云账号接口可能静默降档；先让用户选中的音源尝试更高档，
+                    // 账号直链保留为该音源不可用时的低音质保底。
+                    if (
+                        options.explicitQuality ||
+                        requestedRank < 0 ||
+                        accountRank < 0 ||
+                        accountRank >= requestedRank
+                    ) {
+                        return accountFallback;
+                    }
                 }
             }
             throwIfLxCancelled(stage.signal);
             const plugin = this.getPreferredPlugin(music.platform);
             if (!plugin) {
+                if (accountFallback) return accountFallback;
                 throw new LxRuntimeError({ code: 'plugin-not-found' });
             }
+            const shouldKeepAccountFallback = (candidate: TrackSource): boolean => {
+                if (!accountFallback) return false;
+                const accountRank = QUALITY_KEYS.indexOf(accountFallback.media.quality ?? quality);
+                const candidateRank = QUALITY_KEYS.indexOf(candidate.media.quality ?? quality);
+                return accountRank >= 0 && candidateRank >= 0 && candidateRank <= accountRank;
+            };
             const prefetched = options.prefetched;
             if (
                 prefetched?.hash === plugin.hash &&
@@ -2246,12 +2266,23 @@ class TrackPlayer {
                 isSameMedia(prefetched.music, music)
             ) {
                 options.onPluginAttempt?.(plugin.hash);
+                if (accountFallback && shouldKeepAccountFallback(prefetched))
+                    return accountFallback;
                 return prefetched;
             }
-            return this.resolvePluginSource(music, quality, plugin.hash, stage, {
-                onPluginAttempt: options.onPluginAttempt,
-                fixedQuality: options.explicitQuality && music.platform !== LOCAL_PLUGIN_NAME,
-            });
+            try {
+                const source = await this.resolvePluginSource(music, quality, plugin.hash, stage, {
+                    onPluginAttempt: options.onPluginAttempt,
+                    fixedQuality: options.explicitQuality && music.platform !== LOCAL_PLUGIN_NAME,
+                });
+                return accountFallback && shouldKeepAccountFallback(source)
+                    ? accountFallback
+                    : source;
+            } catch (error) {
+                throwIfLxCancelled(stage.signal);
+                if (accountFallback) return accountFallback;
+                throw error;
+            }
         });
     }
 

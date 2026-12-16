@@ -564,6 +564,12 @@ QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传�
 
 ---
 
+### 3.14 音源更新提示由管理页手动打开
+
+音源脚本的 updateAlert 只写入通知状态，不在启动、播放或脚本初始化时自动打断用户。插件管理页仅在当前音源名称旁显示更新提示图标；点击后用该音源的 sourceHash 打开更新详情。弹窗关闭后保留通知和入口，直到音源被替换、删除或回退；不在每个音源卡片重复显示入口。
+
+---
+
 ## 四、已知问题（非本次引入）
 
 - `components/ui/MediaGrid` 用裸 `data.map` 渲染，未做虚拟化（`SongTable`/`QueueDrawer` 已用 react-virtuoso）；被 ArtistPage / RecommendSheetsPage / SearchPage 使用，结果集大时是内存隐患。

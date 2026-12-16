@@ -202,6 +202,46 @@ class LocalMusicStore {
             .map((row) => this.toMusicItem(row));
     }
 
+    /** 标签写入后只重读目标文件，更新已有曲库记录及歌单/队列快照，不触发全库扫描。 */
+    public async refreshFileMetadata(
+        musicItem: IMusic.IMusicItem,
+        filePath: string,
+    ): Promise<IMusic.IMusicItem> {
+        if (
+            !filePath ||
+            (musicItem.localPath && pathKey(musicItem.localPath) !== pathKey(filePath))
+        ) {
+            throw new Error('本地音频路径与目标歌曲不一致');
+        }
+        const { meta, wmaMetadataVersion } = await this.readAudioMeta(filePath);
+        const data = await this.init();
+        const matchingRows = data.items.filter(
+            (row) => pathKey(row.filePath) === pathKey(filePath),
+        );
+        const values = this.resolveMetadataValues(filePath, meta, matchingRows[0]);
+        for (const row of matchingRows) {
+            Object.assign(row, values, { metadataVersion: LOCAL_META_SCHEMA_VERSION });
+            if (wmaMetadataVersion !== undefined) row.wmaMetadataVersion = wmaMetadataVersion;
+        }
+        if (matchingRows.length > 0) this.file.scheduleSave();
+
+        const targetRow = {
+            ...values,
+            platform: musicItem.platform,
+            id: String(musicItem.id),
+            filePath,
+        };
+        const rows = [...matchingRows, targetRow];
+        await musicSheetStore.syncLocalMusicMetadata(rows);
+        this.broadcastLibraryChanged();
+        return {
+            ...musicItem,
+            ...values,
+            duration: values.duration ?? undefined,
+            localPath: filePath,
+        };
+    }
+
     public async getScanFolders(): Promise<IScanFolder[]> {
         const data = await this.init();
         return [...data.folders].sort((a, b) => a.createdAt - b.createdAt);

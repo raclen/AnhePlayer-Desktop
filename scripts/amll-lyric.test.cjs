@@ -54,6 +54,7 @@ function loadTs(relativePath) {
 }
 
 const LyricParser = loadTs('src/common/lyricParser.ts').default;
+const { lyricToEmbeddedText, isAudioTagWriteSupported } = loadTs('src/common/audioTagWrite.ts');
 
 const ttml = `<tt xmlns="http://www.w3.org/ns/ttml"
     xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
@@ -80,6 +81,39 @@ const ttml = `<tt xmlns="http://www.w3.org/ns/ttml"
         </div>
     </body>
 </tt>`;
+
+test('标签歌词导出保留原始 LRC offset 和多时间戳，不虚构纯文本时间轴', () => {
+    const music = { platform: 'local', id: 'one', title: '歌', artist: '歌手', album: '' };
+    const rawLrc = '[offset:750]\n[00:01.00][00:04.00]原文';
+    assert.equal(lyricToEmbeddedText({ rawLrc }, music), rawLrc);
+    assert.equal(lyricToEmbeddedText({ translation: '纯文本歌词' }, music), '纯文本歌词');
+    assert.equal(lyricToEmbeddedText({}, music), '');
+});
+
+test('标签歌词导出将 rich-only TTML 和 YRC 转为带原文的通用时间戳 LRC', () => {
+    const music = { platform: 'local', id: 'one', title: '歌', artist: '歌手', album: '' };
+    const converted = lyricToEmbeddedText({ ttml }, music);
+    assert.match(converted, /\[00:01\.00\].*Hello/);
+    assert.match(converted, /\[00:03\.00\].*Next/);
+    const yrc = '[1000,2000](1000,1000,0)你(2000,1000,0)好';
+    assert.match(lyricToEmbeddedText({ yrc }, music), /\[00:01\.00\].*你好/);
+});
+
+test('封面、标签与歌词统一使用音频容器支持列表', () => {
+    for (const ext of ['mp3', 'm4a', 'flac', 'ogg', 'opus']) {
+        assert.equal(isAudioTagWriteSupported(`C:\\Music\\Song.${ext.toUpperCase()}`), true);
+    }
+    for (const path of [
+        null,
+        undefined,
+        '',
+        '/Music.mp3/no-extension',
+        '/Music/a.wma',
+        '/Music/a.wav',
+    ]) {
+        assert.equal(isAudioTagWriteSupported(path), false);
+    }
+});
 
 test('普通 LRC：保留旧 API、offset、多时间标签与纯文本回退', () => {
     const raw = '[ti:标题]\n[offset:500]\n[00:01.00]一\n[00:05.50]二\n[00:10.00][00:20.00]三';

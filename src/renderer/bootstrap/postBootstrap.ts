@@ -15,6 +15,7 @@ import pluginManager from '@infra/pluginManager/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import {
     getCacheMaintenanceService,
+    shouldNotifyCacheActivity,
     type ICacheConfigReader,
 } from '@infra/systemUtil/cacheMaintenance';
 import type { IAppConfig } from '@appTypes/infra/appConfig';
@@ -22,6 +23,7 @@ import { syncKV } from '@renderer/common/kvStore';
 import { handleIncomingPluginUpdateAlert } from '@renderer/mainWindow/common/pluginUpdateAlerts';
 import { setPendingUpdate } from '@renderer/mainWindow/common/updateNotice';
 import { checkLegacyMigration } from '@renderer/mainWindow/core/legacyMigration';
+import { currentMusicAtom, store } from '@renderer/mainWindow/core/trackPlayer/store';
 
 export function runPostBootstrapTasks(): void {
     pluginManager.onPluginUpdateAlert((notice) => {
@@ -59,10 +61,42 @@ function initCacheMaintenance(): void {
             return () => appConfig.offConfigUpdated(handler);
         },
     };
-    disposeCacheMaintenance = getCacheMaintenanceService({
+    const service = getCacheMaintenanceService({
         appConfig: configReader,
         systemUtil,
-    }).start();
+    });
+    const stopService = service.start();
+
+    let resourceObserver: PerformanceObserver | null = null;
+    if (typeof PerformanceObserver === 'function') {
+        try {
+            resourceObserver = new PerformanceObserver((list) => {
+                for (const entry of list.getEntries()) {
+                    if (shouldNotifyCacheActivity(entry as PerformanceResourceTiming)) {
+                        service.notifyActivity();
+                        break;
+                    }
+                }
+            });
+            resourceObserver.observe({ entryTypes: ['resource'] });
+        } catch {
+            resourceObserver?.disconnect();
+            resourceObserver = null;
+        }
+    }
+
+    const unsubscribeMusic = store.sub(currentMusicAtom, () => {
+        if (store.get(currentMusicAtom) !== null) {
+            service.notifyActivity();
+        }
+    });
+
+    disposeCacheMaintenance = () => {
+        unsubscribeMusic();
+        resourceObserver?.disconnect();
+        resourceObserver = null;
+        stopService();
+    };
     if (!unloadListenerAttached) {
         unloadListenerAttached = true;
         window.addEventListener('beforeunload', disposePostBootstrapTasks, { once: true });

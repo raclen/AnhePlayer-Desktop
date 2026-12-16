@@ -23,6 +23,7 @@ import RenameSheetModal from './RenameSheetModal';
 import TextModal from './TextModal';
 import SearchLyricModal from './SearchLyricModal';
 import CoverManageModal from './CoverManageModal';
+import MusicTagEditorModal from './MusicTagEditorModal';
 import ScanFolderModal from './ScanFolderModal';
 import ThemeDetailModal from './ThemeDetailModal';
 import UpdateModal from './UpdateModal';
@@ -46,6 +47,7 @@ export const modalRegistry = {
     TextModal,
     SearchLyricModal,
     CoverManageModal,
+    MusicTagEditorModal,
     ScanFolderModal,
     ThemeDetailModal,
     UpdateModal,

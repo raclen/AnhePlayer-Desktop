@@ -935,9 +935,10 @@ class TrackPlayer {
     }
 
     /** 强制重新加载当前歌曲歌词（关联/取消关联歌词后调用） */
-    async refreshLyric(): Promise<void> {
+    async refreshLyric(expectedMusic?: IMedia.IMediaBase): Promise<void> {
         const musicItem = store.get(currentMusicAtom);
         if (!musicItem || isRadioMedia(musicItem)) return;
+        if (expectedMusic && !isSameMedia(musicItem, expectedMusic)) return;
         await this.lyricManager.refreshLyric(musicItem as IMusic.IMusicItem);
     }
 
@@ -946,7 +947,22 @@ class TrackPlayer {
         if (!this.isCurrentMusic(musicItem)) return;
         const current = store.get(currentMusicAtom);
         if (!current) return;
-        this.setCurrentMusic({ ...current, artwork }, false);
+        const savedRaw = syncKV.get('player.currentMusic');
+        const raw = savedRaw && isSameMedia(savedRaw, current) ? savedRaw : current;
+        this.setCurrentMusic({ ...raw, artwork } as IMusic.IMusicItem, false);
+    }
+
+    /** 本地音乐标签写入后，同步当前播放器的标题、音乐人与专辑显示。 */
+    updateCurrentMusicTags(
+        musicItem: IMedia.IMediaBase,
+        tags: Partial<Pick<IMusic.IMusicItem, 'title' | 'artist' | 'album' | 'year'>>,
+    ): void {
+        if (!this.isCurrentMusic(musicItem)) return;
+        const current = store.get(currentMusicAtom);
+        if (!current) return;
+        const savedRaw = syncKV.get('player.currentMusic');
+        const raw = savedRaw && isSameMedia(savedRaw, current) ? savedRaw : current;
+        this.setCurrentMusic({ ...raw, ...tags } as IMusic.IMusicItem, false);
     }
 
     async setAudioOutputDevice(deviceId?: string): Promise<void> {

@@ -15,6 +15,7 @@ import pluginManager from '@infra/pluginManager/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
+import { isAudioTagWriteSupported } from '@common/audioTagWrite';
 import { RequestStatus } from '@common/constant';
 import './index.scss';
 
@@ -28,13 +29,6 @@ interface PluginCoverResult {
     loading: boolean;
     data: IMusic.IMusicItem[];
     error?: boolean;
-}
-
-const TAG_WRITE_EXTS = new Set(['.mp3', '.m4a', '.flac', '.ogg', '.opus']);
-
-function extLower(filePath: string): string {
-    const dot = filePath.lastIndexOf('.');
-    return dot >= 0 ? filePath.slice(dot).toLowerCase() : '';
 }
 
 function isHttpUrl(value: unknown): value is string {
@@ -232,7 +226,7 @@ export default function CoverManageModal({
 
     const handleEmbedCover = useCallback(async () => {
         if (!resolvedLocalPath || !targetMusic || working) return;
-        if (!TAG_WRITE_EXTS.has(extLower(resolvedLocalPath))) {
+        if (!isAudioTagWriteSupported(resolvedLocalPath)) {
             showToast(t('cover.embed_unsupported'), { type: 'warn' });
             return;
         }
@@ -243,18 +237,33 @@ export default function CoverManageModal({
         }
         setWorking(true);
         try {
-            await tauriInvoke('write_audio_meta', {
+            const written = await tauriInvoke<boolean>('write_audio_meta', {
                 filePath: resolvedLocalPath,
                 coverUrl: coverSource,
                 lyrics: null,
             });
-            const exported = await tauriInvoke<string | null>('local_export_cover', {
-                filePath: resolvedLocalPath,
-            });
-            if (exported) {
-                const assetUrl = fsUtil.pathToAssetUrl(exported);
-                setPreviewArtwork(assetUrl);
-                trackPlayer.updateCurrentMusicArtwork(targetMusic, assetUrl);
+            if (written !== true) {
+                showToast(t('cover.save_failed'), { type: 'warn' });
+                return;
+            }
+
+            // 音频写入成功后，导出缓存或刷新展示失败不能反向判定为写标签失败。
+            try {
+                const exported = await tauriInvoke<string | null>('local_export_cover', {
+                    filePath: resolvedLocalPath,
+                });
+                if (exported) {
+                    const assetUrl = fsUtil.pathToAssetUrl(exported);
+                    setMatchedArtwork(exported);
+                    setPreviewArtwork(assetUrl);
+                    trackPlayer.updateCurrentMusicArtwork(targetMusic, assetUrl);
+                    await mediaMeta.setMeta(targetMusic.platform, String(targetMusic.id), {
+                        matchedArtwork: exported,
+                        matchedArtworkSource: 'manual',
+                    });
+                }
+            } catch {
+                /* 内嵌封面已落盘，导出或刷新失败只影响当前展示 */
             }
             showToast(t('cover.embedded_success'));
         } catch (err) {

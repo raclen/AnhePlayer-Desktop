@@ -176,6 +176,28 @@
         "search_and_replace": "搜尋並替換歌詞",
         "source_info": "歌詞來自 {{platform}} - {{title}}{{artist}}"
     },
+    "music_tag": {
+        "editor": "音樂標籤編輯",
+        "match_cover": "匹配封面",
+        "edit_tags": "編輯歌曲標籤",
+        "match_lyrics": "匹配歌詞",
+        "local_only_hint": "線上歌曲可以匹配封面和歌詞；標籤寫入僅支援有本機音訊檔案的歌曲",
+        "locating_local_file": "正在定位這首歌的本機音訊檔案…",
+        "blank_tag_keeps_existing": "歌手、專輯或年份留空時會保留檔案內原有標籤，目前暫不支援清空標籤。",
+        "search_matches": "搜尋匹配歌曲",
+        "search_placeholder": "輸入歌名或歌手搜尋...",
+        "no_plugin": "沒有支援音樂搜尋的插件",
+        "no_result": "找不到匹配歌曲",
+        "search_failed": "搜尋歌曲失敗",
+        "year": "年份",
+        "tags_saved": "歌曲標籤已寫入音訊檔案",
+        "tags_saved_refresh_failed": "標籤已寫入音訊檔案，但曲庫更新失敗，請重新掃描本機音樂",
+        "year_invalid": "年份請填寫四位數字，例如 2026",
+        "tags_save_failed": "寫入歌曲標籤失敗",
+        "tags_unsupported": "此音訊格式暫不支援寫入標籤",
+        "lyric_embedded": "歌詞已關聯並寫入音訊檔案",
+        "lyric_linked_embed_failed": "歌詞已關聯，但未能寫入音訊檔案"
+    },
     "media": {
         "unknown_title": "無標題",
         "unknown_artist": "未知藝術家",

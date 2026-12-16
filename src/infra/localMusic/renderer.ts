@@ -14,6 +14,7 @@ import type { IScanFolder, IScanProgress, IScanResult } from '@appTypes/infra/lo
 
 interface IMod {
     getAllMusicItems(): Promise<IMusic.IMusicItem[]>;
+    refreshFileMetadata(musicItem: IMusic.IMusicItem, filePath: string): Promise<IMusic.IMusicItem>;
 
     getScanFolders(): Promise<IScanFolder[]>;
     syncScanFolders(folderPaths: string[]): Promise<IScanResult>;
@@ -36,6 +37,14 @@ class LocalMusicRenderer {
 
     public getAllMusicItems(): Promise<IMusic.IMusicItem[]> {
         return mod.getAllMusicItems();
+    }
+
+    /** 内嵌标签保存后重读单首文件，并同步本地曲库、歌单及播放队列。 */
+    public refreshFileMetadata(
+        musicItem: IMusic.IMusicItem,
+        filePath: string,
+    ): Promise<IMusic.IMusicItem> {
+        return mod.refreshFileMetadata(musicItem, filePath);
     }
 
     // ─── 删除 ───

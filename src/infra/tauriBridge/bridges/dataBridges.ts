@@ -93,6 +93,8 @@ export function registerDataBridges(): void {
     // 4. Local Music Bridge
     (window as any)[LOCAL_KEY] = {
         getAllMusicItems: () => localMusicStore.getAllMusicItems(),
+        refreshFileMetadata: (musicItem: IMusic.IMusicItem, filePath: string) =>
+            localMusicStore.refreshFileMetadata(musicItem, filePath),
         getScanFolders: () => localMusicStore.getScanFolders(),
         syncScanFolders: (folderPaths: string[]) => localMusicStore.syncScanFolders(folderPaths),
         deleteItems: (musicBases: any[]) => localMusicStore.deleteItems(musicBases),

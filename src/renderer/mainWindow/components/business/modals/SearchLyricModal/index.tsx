@@ -12,11 +12,17 @@ import { useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import pluginManager from '@infra/pluginManager/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
+import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { RequestStatus } from '@common/constant';
+import { isAudioTagWriteSupported, lyricToEmbeddedText } from '@common/audioTagWrite';
 import './index.scss';
 
 interface SearchLyricModalProps {
     close: () => void;
+    /** 匹配歌词对应的曲目；缺省时使用当前播放曲目。 */
+    musicItem?: IMusic.IMusicItem;
+    /** 从音乐标签编辑器进入时，匹配成功后同时写入本地音频。 */
+    localPath?: string | null;
 }
 
 /** 单个插件的搜索结果 */
@@ -74,13 +80,18 @@ function pickLyricSourceContent(
  * 通过 showModal('SearchLyricModal') 命令式打开。
  * 搜索所有支持 lyric 搜索类型的插件，点击结果关联歌词并刷新。
  */
-export default function SearchLyricModal({ close }: SearchLyricModalProps) {
+export default function SearchLyricModal({
+    close,
+    musicItem: propMusicItem,
+    localPath,
+}: SearchLyricModalProps) {
     const { t } = useTranslation();
     const currentMusic = useCurrentMusic();
+    const targetMusic = propMusicItem ?? (currentMusic as IMusic.IMusicItem | null);
 
     // 搜索关键词，默认预填当前歌曲 title + artist
-    const defaultQuery = currentMusic
-        ? `${currentMusic.title ?? ''}${currentMusic.artist ? ` ${currentMusic.artist}` : ''}`
+    const defaultQuery = targetMusic
+        ? `${targetMusic.title ?? ''}${targetMusic.artist ? ` ${targetMusic.artist}` : ''}`
         : '';
     const [query, setQuery] = useState(defaultQuery);
 
@@ -169,7 +180,7 @@ export default function SearchLyricModal({ close }: SearchLyricModalProps) {
     /** 点击搜索结果，关联歌词 */
     const handleSelectLyric = useCallback(
         async (lyricItem: ILyric.ILyricItem) => {
-            if (!currentMusic || linking) return;
+            if (!targetMusic || linking) return;
 
             setLinking(true);
             try {
@@ -187,7 +198,7 @@ export default function SearchLyricModal({ close }: SearchLyricModalProps) {
                 }
 
                 // 写入 mediaMeta
-                await mediaMeta.setMeta(currentMusic.platform, String(currentMusic.id), {
+                await mediaMeta.setMeta(targetMusic.platform, String(targetMusic.id), {
                     associatedLyric: {
                         musicItem: lyricItem,
                         rawLrc: content.rawLrc,
@@ -203,9 +214,41 @@ export default function SearchLyricModal({ close }: SearchLyricModalProps) {
                 });
 
                 // 刷新当前歌词
-                await trackPlayer.refreshLyric();
+                await trackPlayer.refreshLyric(targetMusic);
 
-                showToast(t('lyric.link_success'));
+                let embedFailed = false;
+                let embedded = false;
+                if (localPath) {
+                    let exportableLyrics = '';
+                    try {
+                        exportableLyrics = lyricToEmbeddedText(content, targetMusic);
+                    } catch {
+                        /* 歌词仍可在应用内关联，但无法转换写入文件时会明确提示。 */
+                    }
+                    if (!exportableLyrics.trim() || !isAudioTagWriteSupported(localPath)) {
+                        embedFailed = true;
+                    } else {
+                        try {
+                            const written = await tauriInvoke<boolean>('write_audio_meta', {
+                                filePath: localPath,
+                                coverUrl: null,
+                                lyrics: exportableLyrics,
+                            });
+                            embedded = written;
+                            embedFailed = !written;
+                        } catch {
+                            embedFailed = true;
+                        }
+                    }
+                }
+
+                if (embedded) {
+                    showToast(t('music_tag.lyric_embedded'));
+                } else if (embedFailed) {
+                    showToast(t('music_tag.lyric_linked_embed_failed'), { type: 'warn' });
+                } else {
+                    showToast(t('lyric.link_success'));
+                }
                 close();
             } catch {
                 showToast(t('lyric.link_failed'), { type: 'warn' });
@@ -213,7 +256,7 @@ export default function SearchLyricModal({ close }: SearchLyricModalProps) {
                 setLinking(false);
             }
         },
-        [currentMusic, linking, close],
+        [targetMusic, linking, close, localPath, t],
     );
 
     const activeResult = results[activePluginKey];

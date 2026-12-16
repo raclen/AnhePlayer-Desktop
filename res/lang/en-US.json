@@ -176,6 +176,28 @@
         "search_and_replace": "Search & Replace Lyrics",
         "source_info": "Lyrics from {{platform}} - {{title}}{{artist}}"
     },
+    "music_tag": {
+        "editor": "Music Tag Editor",
+        "match_cover": "Match Cover",
+        "edit_tags": "Edit Song Tags",
+        "match_lyrics": "Match Lyrics",
+        "local_only_hint": "Online tracks can match covers and lyrics; tag writing requires a local audio file.",
+        "locating_local_file": "Locating the local audio file...",
+        "blank_tag_keeps_existing": "Blank Artist, Album, or Year fields keep the existing embedded tag. Clearing tags is not supported yet.",
+        "search_matches": "Search Matching Songs",
+        "search_placeholder": "Search by song title or artist...",
+        "no_plugin": "No music search plugins are available",
+        "no_result": "No matching songs found",
+        "search_failed": "Song search failed",
+        "year": "Year",
+        "tags_saved": "Song tags were written to the audio file",
+        "tags_saved_refresh_failed": "Tags were saved, but the library could not refresh. Please rescan local music.",
+        "year_invalid": "Enter a four-digit year, such as 2026",
+        "tags_save_failed": "Failed to write song tags",
+        "tags_unsupported": "This audio format does not support tag writing",
+        "lyric_embedded": "Lyrics linked and written to the audio file",
+        "lyric_linked_embed_failed": "Lyrics were linked, but could not be written to the audio file"
+    },
     "media": {
         "unknown_title": "Untitled",
         "unknown_artist": "Unknown Artist",

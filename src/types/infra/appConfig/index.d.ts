@@ -38,7 +38,7 @@ interface _IAppConfig {
     'normal.language': string;
     /** 缓存自动清理上限（MB），超出后由后台维护服务清理临时缓存 */
     'normal.cacheSizeLimitMB': number;
-    /** 是否每 5 分钟检查一次缓存并在超出上限时自动清理 */
+    /** 是否在启动、配置变更或缓存写入后自动检查并在超出上限时清理 */
     'normal.autoClearCache': boolean;
 
     /** 歌单内搜索区分大小写 */

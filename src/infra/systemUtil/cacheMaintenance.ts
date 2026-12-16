@@ -1,11 +1,12 @@
 /**
- * 主窗口缓存自动维护。
+ * 主窗口缓存自动维护（事件驱动 + 防抖冷却）。
  *
- * 启动后立即检查一次，之后以一次性的 setTimeout 依次调度；上一轮检查完成后
- * 才排下一轮。关闭自动清理后不读缓存大小、不计时。手动与自动操作共用同一
- * 条串行队列，原生命令不会并发执行。
+ * 启动后立即检查一次，之后不再固定周期轮询；仅在调整配置、新资源加载或切歌后
+ * 按防抖与冷却间隔按需检查。关闭自动清理后不读缓存大小、不计时。手动与自动
+ * 操作共用同一条串行队列，原生命令不会并发执行。
  */
-export const CACHE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+export const CACHE_ACTIVITY_DEBOUNCE_MS = 15 * 1000;
+export const CACHE_MIN_CHECK_INTERVAL_MS = 60 * 1000;
 export const CACHE_SIZE_LIMIT_OPTIONS = [256, 512, 1024, 2048, 5120] as const;
 export const DEFAULT_CACHE_SIZE_LIMIT_MB = 1024;
 
@@ -24,11 +25,19 @@ export interface ICacheSystemApi {
 export interface ICacheMaintenanceOptions {
     appConfig: ICacheConfigReader;
     systemUtil: ICacheSystemApi;
-    /** 以下参数仅供测试替换计时器 */
+    /** 以下参数仅供测试替换计时器与时钟 */
     setTimeout?: (callback: () => void, delay: number) => unknown;
     clearTimeout?: (handle: unknown) => void;
-    intervalMs?: number;
+    now?: () => number;
+    debounceMs?: number;
+    minIntervalMs?: number;
     logError?: (message: string, error: unknown) => void;
+}
+
+export interface ICacheResourceTimingLike {
+    name?: string;
+    initiatorType?: string;
+    transferSize?: number;
 }
 
 export type CacheMaintenanceStatus =
@@ -47,6 +56,7 @@ export interface ICacheMaintenanceSnapshot {
 }
 
 type Listener = (snapshot: ICacheMaintenanceSnapshot) => void;
+type PendingCheckMode = 'immediate' | 'activity' | null;
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
     return typeof value === 'boolean' ? value : fallback;
@@ -58,12 +68,35 @@ function readLimitMB(value: unknown): number {
     return Math.floor(numeric);
 }
 
+/** 仅对可能写入浏览器磁盘缓存的外部网络资源活动触发后续检查 */
+export function shouldNotifyCacheActivity(entry: ICacheResourceTimingLike): boolean {
+    const name = entry.name ?? '';
+    if (!name.startsWith('http://') && !name.startsWith('https://')) {
+        return false;
+    }
+    if (
+        name.startsWith('http://tauri.localhost/') ||
+        name.startsWith('https://tauri.localhost/') ||
+        name.startsWith('http://asset.localhost/') ||
+        name.startsWith('https://asset.localhost/')
+    ) {
+        return false;
+    }
+    const initiator = entry.initiatorType ?? '';
+    if (initiator === 'audio' || initiator === 'img' || initiator === 'media') {
+        return true;
+    }
+    return typeof entry.transferSize === 'number' && entry.transferSize > 0;
+}
+
 export class CacheMaintenanceService {
     private readonly appConfig: ICacheConfigReader;
     private readonly systemUtil: ICacheSystemApi;
     private readonly setTimer: (callback: () => void, delay: number) => unknown;
     private readonly clearTimer: (handle: unknown) => void;
-    private readonly intervalMs: number;
+    private readonly now: () => number;
+    private readonly debounceMs: number;
+    private readonly minIntervalMs: number;
     private readonly logError: (message: string, error: unknown) => void;
 
     private readonly listeners = new Set<Listener>();
@@ -71,7 +104,8 @@ export class CacheMaintenanceService {
     private timer: unknown = null;
     private running = false;
     private checkInFlight = false;
-    private rerunAfterCheck = false;
+    private pendingCheckMode: PendingCheckMode = null;
+    private lastCheckCompletedAt: number | null = null;
     private generation = 0;
     private queue: Promise<unknown> = Promise.resolve();
     private autoClearEnabled = true;
@@ -87,7 +121,9 @@ export class CacheMaintenanceService {
         this.clearTimer =
             options.clearTimeout ??
             ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
-        this.intervalMs = options.intervalMs ?? CACHE_CHECK_INTERVAL_MS;
+        this.now = options.now ?? (() => Date.now());
+        this.debounceMs = options.debounceMs ?? CACHE_ACTIVITY_DEBOUNCE_MS;
+        this.minIntervalMs = options.minIntervalMs ?? CACHE_MIN_CHECK_INTERVAL_MS;
         this.logError = options.logError ?? ((message, error) => console.error(message, error));
         this.readSettings();
     }
@@ -103,7 +139,7 @@ export class CacheMaintenanceService {
         });
         this.unsubscribeConfig = typeof unsubscribe === 'function' ? unsubscribe : null;
         this.emit();
-        this.requestAutomaticCheck();
+        this.requestImmediateCheck();
         return () => this.stop();
     }
 
@@ -115,7 +151,7 @@ export class CacheMaintenanceService {
         this.unsubscribeConfig?.();
         this.unsubscribeConfig = null;
         this.checkInFlight = false;
-        this.rerunAfterCheck = false;
+        this.pendingCheckMode = null;
         this.status = { type: 'idle' };
         this.emit();
     }
@@ -132,6 +168,27 @@ export class CacheMaintenanceService {
             lastKnownSize: this.lastKnownSize,
             lastAutoResult: this.lastAutoResult,
         };
+    }
+
+    /** 通知发生新的缓存写入或播放切歌活动，按防抖与冷却时间按需排期一次检查 */
+    public notifyActivity(): void {
+        if (!this.running || !this.autoClearEnabled) return;
+        if (this.checkInFlight) {
+            if (this.pendingCheckMode === null) {
+                this.pendingCheckMode = 'activity';
+            }
+            return;
+        }
+        // 已有待执行定时器时合并本次通知，避免高频加载下无限推迟或重复创建定时器
+        if (this.timer !== null) return;
+
+        const elapsed =
+            this.lastCheckCompletedAt === null
+                ? this.minIntervalMs
+                : Math.max(0, this.now() - this.lastCheckCompletedAt);
+        const cooldownRemaining = Math.max(0, this.minIntervalMs - elapsed);
+        const delay = Math.max(this.debounceMs, cooldownRemaining);
+        this.scheduleCheck(delay);
     }
 
     /** 手动统计；失败直接 reject，不把未知大小写成 0 */
@@ -165,6 +222,7 @@ export class CacheMaintenanceService {
             }
             const sizeAfter = await this.tryReadSize();
             this.lastKnownSize = sizeAfter;
+            this.lastCheckCompletedAt = this.now();
             this.setStatus(
                 sizeAfter === null
                     ? { type: 'error', operation: 'size', reason: 'manual' }
@@ -247,10 +305,10 @@ export class CacheMaintenanceService {
         return run;
     }
 
-    private requestAutomaticCheck(): void {
+    private requestImmediateCheck(): void {
         if (!this.running || !this.autoClearEnabled) return;
         if (this.checkInFlight) {
-            this.rerunAfterCheck = true;
+            this.pendingCheckMode = 'immediate';
             return;
         }
         this.scheduleCheck(0);
@@ -271,14 +329,19 @@ export class CacheMaintenanceService {
         try {
             await this.checkNow();
         } catch (error) {
-            // checkNow 内部已处理预期错误；这里只兜底未预期异常，仍按正常间隔重试
+            // checkNow 内部已处理预期错误；这里只兜底未预期异常
             this.logError('[CacheMaintenance] Scheduled cache check failed:', error);
         } finally {
             this.checkInFlight = false;
+            this.lastCheckCompletedAt = this.now();
+            const pendingMode = this.pendingCheckMode;
+            this.pendingCheckMode = null;
             if (this.running && this.autoClearEnabled) {
-                const delay = this.rerunAfterCheck ? 0 : this.intervalMs;
-                this.rerunAfterCheck = false;
-                this.scheduleCheck(delay);
+                if (pendingMode === 'immediate') {
+                    this.scheduleCheck(0);
+                } else if (pendingMode === 'activity') {
+                    this.notifyActivity();
+                }
             }
         }
     }
@@ -308,17 +371,17 @@ export class CacheMaintenanceService {
         this.sizeLimitMB = nextLimit;
         if (!changed) return;
 
-        // 让正在执行的旧配置检查失效；若它正在排队，requestAutomaticCheck 会把新检查接到后面
+        // 让正在执行的旧配置检查失效；若它正在排队，requestImmediateCheck 会把新检查接到后面
         this.generation += 1;
         this.cancelTimer();
         if (!nextEnabled) {
-            this.rerunAfterCheck = false;
+            this.pendingCheckMode = null;
             this.status = { type: 'idle' };
             this.lastAutoResult = null;
             this.emit();
             return;
         }
-        this.requestAutomaticCheck();
+        this.requestImmediateCheck();
     }
 
     private readSettings(): void {

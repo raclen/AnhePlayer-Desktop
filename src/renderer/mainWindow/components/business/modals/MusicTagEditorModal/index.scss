@@ -1,0 +1,134 @@
+.b-music-tag-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+
+    &__track {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        min-width: 0;
+    }
+
+    &__track-info,
+    &__result-info {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        gap: var(--space-1);
+    }
+
+    &__track-title,
+    &__result-title {
+        overflow: hidden;
+        color: var(--color-text-primary);
+        font-size: var(--text-body-size);
+        font-weight: var(--font-weight-medium);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__track-subtitle,
+    &__result-subtitle {
+        overflow: hidden;
+        color: var(--color-text-secondary);
+        font-size: var(--text-caption-size);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__actions {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+    }
+
+    &__actions .btn {
+        justify-content: flex-start;
+    }
+
+    &__hint {
+        color: var(--color-text-secondary);
+        font-size: var(--text-caption-size);
+    }
+
+    &__fields {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-3);
+    }
+
+    &__fields &__hint {
+        grid-column: 1 / -1;
+    }
+
+    &__field {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+        color: var(--color-text-secondary);
+        font-size: var(--text-caption-size);
+    }
+
+    &__search {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+    }
+
+    &__search .input {
+        flex: 1;
+        min-width: 0;
+    }
+
+    &__tabs {
+        flex: none;
+    }
+
+    &__results {
+        max-height: 260px;
+        min-height: 120px;
+    }
+
+    &__result {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        gap: var(--space-3);
+        padding: var(--space-2);
+        border: 0;
+        border-radius: var(--radius-md);
+        color: inherit;
+        text-align: left;
+        background: transparent;
+        cursor: pointer;
+
+        &:hover {
+            background: var(--color-fill-subtle-hover);
+        }
+    }
+
+    &__result-info {
+        flex: 1;
+    }
+
+    &__footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: var(--space-2);
+        width: 100%;
+    }
+}
+
+@media (max-width: 560px) {
+    .b-music-tag-editor {
+        &__fields {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        &__search {
+            align-items: stretch;
+            flex-direction: column;
+        }
+    }
+}

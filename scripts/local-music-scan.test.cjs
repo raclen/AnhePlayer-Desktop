@@ -35,6 +35,141 @@ function scanFor(platform) {
     );
 }
 
+// 单首标签重读只用内存曲库和原生桩，不读写用户音乐文件。
+function metadataHarness(
+    items,
+    readMeta = async () => ({ title: '新歌名', artist: '新歌手', album: '新专辑', year: '2026' }),
+) {
+    const data = { folders: [], items };
+    const calls = { reads: 0, saves: 0, notifications: 0, snapshots: [] };
+    class MemoryFile {
+        async load() {
+            return data;
+        }
+        scheduleSave() {
+            calls.saves += 1;
+        }
+    }
+    const pathUtils = loadModule('data/pathUtils.ts', { globalContext: { platform: 'win32' } });
+    const { localMusicStore } = loadModule(
+        'data/localMusicStore.ts',
+        { window: {}, setTimeout: () => 1, console },
+        {
+            nanoid: { nanoid: () => 'unused' },
+            '@common/constant': {
+                INTERNAL_SLIM_KEY: '__slim',
+                LOCAL_PLUGIN_NAME: 'local',
+                SUPPORTED_AUDIO_EXTS: [],
+            },
+            '@infra/appConfig/common/constant': { CONTEXT_BRIDGE_KEY: 'config' },
+            './jsonFile': { JsonFileStore: MemoryFile },
+            './mediaMetaStore': { mediaMetaStore: {} },
+            './musicSheetStore': {
+                musicSheetStore: {
+                    syncLocalMusicMetadata: async (rows) =>
+                        calls.snapshots.push(JSON.parse(JSON.stringify(rows))),
+                },
+            },
+            './localMusicScan': scanFor('win32'),
+            './localTagEncoding': { needsLocalMetadataEncodingRepair: () => false },
+            './pathUtils': pathUtils,
+            './wmaTranscode': { isWmaPath: () => false, probeWmaMeta: async () => ({}) },
+            './tauriFs': { getUserDataFile: () => 'unused-memory.json' },
+            '../../ipc': {
+                tauriInvoke: async (command, args) => {
+                    assert.equal(command, 'local_parse_meta');
+                    calls.reads += 1;
+                    return readMeta(args.filePath);
+                },
+            },
+        },
+    );
+    localMusicStore.onLibraryChanged(() => {
+        calls.notifications += 1;
+    });
+    return { data, calls, store: localMusicStore };
+}
+
+test('标签保存后按精确文件路径重读，保留曲库 ID 和归属并同步歌单队列', async () => {
+    const original = {
+        platform: 'local',
+        id: 'local-id',
+        filePath: 'C:\\Music\\one.mp3',
+        title: '旧歌名',
+        artist: '旧歌手',
+        album: '',
+        scanFolderId: 'folder',
+        createdAt: 12,
+        duration: 100,
+    };
+    const unrelated = { ...original, id: 'other-id', filePath: 'C:\\Music\\one.mp3.bak' };
+    const h = metadataHarness([original, unrelated]);
+    const target = {
+        platform: 'qq',
+        id: 'downloaded-id',
+        title: '在线旧标题',
+        artist: '',
+        album: '',
+        localPath: 'C:/Music/ONE.mp3',
+    };
+    const refreshed = await h.store.refreshFileMetadata(target, target.localPath);
+    assert.equal(refreshed.title, '新歌名');
+    assert.equal(refreshed.year, '2026');
+    assert.equal(original.title, '新歌名');
+    assert.equal(original.id, 'local-id');
+    assert.equal(original.scanFolderId, 'folder');
+    assert.equal(original.createdAt, 12);
+    assert.equal(unrelated.title, '旧歌名');
+    assert.equal(h.calls.notifications, 1);
+    assert.equal(h.calls.saves, 1);
+    assert.ok(
+        h.calls.snapshots[0].some((row) => row.platform === 'local' && row.id === 'local-id'),
+    );
+    assert.ok(
+        h.calls.snapshots[0].some(
+            (row) => row.platform === 'qq' && row.id === 'downloaded-id' && row.title === '新歌名',
+        ),
+    );
+});
+
+test('未扫描下载文件可同步原歌曲快照，但不会创建假曲库记录或扫描目录', async () => {
+    const h = metadataHarness([]);
+    const target = { platform: 'qq', id: 'id', title: '标题', artist: '', album: '' };
+    await h.store.refreshFileMetadata(target, 'C:\\Music\\one.mp3');
+    assert.equal(h.data.items.length, 0);
+    assert.equal(h.calls.saves, 0);
+    assert.equal(h.calls.snapshots[0][0].id, 'id');
+    assert.equal(h.calls.notifications, 1);
+});
+
+test('单首标签读取失败或目标路径不一致时保留原曲库和歌单快照', async () => {
+    const original = {
+        platform: 'local',
+        id: 'id',
+        filePath: 'C:\\Music\\one.mp3',
+        title: '原标题',
+        artist: '',
+        album: '',
+    };
+    const h = metadataHarness([original], async () => {
+        throw new Error('读取失败');
+    });
+    const target = { ...original, localPath: original.filePath };
+    await assert.rejects(
+        h.store.refreshFileMetadata(target, original.filePath),
+        /读取本地音频标签失败/,
+    );
+    await assert.rejects(
+        h.store.refreshFileMetadata(target, 'C:\\Music\\other.mp3'),
+        /路径与目标歌曲不一致/,
+    );
+    assert.equal(original.title, '原标题');
+    assert.equal(h.calls.reads, 1);
+    assert.equal(h.calls.saves, 0);
+    assert.equal(h.calls.snapshots.length, 0);
+    assert.equal(h.calls.notifications, 0);
+});
+
 const file = (path, size = 1, mtime = 1000) => ({ path, size, mtime });
 const row = (path, size = 1, mtime = 1000) => ({
     filePath: path,

@@ -16,6 +16,7 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai/react';
 import { LOCAL_PLUGIN_HASH } from '@common/constant';
+import { PLATFORM_LABEL_MAP, getPlatformLabel } from '@common/platformLabel';
 import {
     pluginsAtom,
     pluginLoadFailuresAtom,
@@ -165,8 +166,6 @@ export function useSortedSearchablePlugins(
     );
 }
 
-import { PLATFORM_LABEL_MAP } from '@common/platformLabel';
-
 export { PLATFORM_LABEL_MAP };
 
 export interface ISourceGroup {
@@ -215,7 +214,7 @@ export function useSourceGroups(): ISourceGroup[] {
             const description = first.description;
             const platformKeys = delegates.map((d) => d.platform);
             const platformNames = delegates.map(
-                (d) => PLATFORM_LABEL_MAP[d.platform] || d.platform,
+                (d) => getPlatformLabel(d.lxSourceKey || d.platform) || d.platform,
             );
             const supportedMethods = Array.from(
                 new Set(delegates.flatMap((d) => d.supportedMethod || [])),

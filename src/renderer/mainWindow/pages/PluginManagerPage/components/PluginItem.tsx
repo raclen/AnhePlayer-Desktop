@@ -18,6 +18,7 @@ import type {
     PluginAvailabilityState,
 } from '@infra/pluginManager/renderer';
 import { cn } from '@common/cn';
+import { getPlatformLabel } from '@common/platformLabel';
 
 // ── 检测状态到 i18n key 的映射 ──
 
@@ -314,7 +315,10 @@ const PluginItemInfo = memo(function PluginItemInfo({
                         {sourceGroup.delegates.map((delegate, index) => (
                             <PlatformAvailabilityBadge
                                 key={delegate.hash}
-                                name={sourceGroup.platformNames[index] || delegate.platform}
+                                name={
+                                    sourceGroup.platformNames[index] ||
+                                    getPlatformLabel(delegate.lxSourceKey || delegate.platform)
+                                }
                                 delegate={delegate}
                                 availability={availability[delegate.hash]}
                             />

@@ -281,18 +281,14 @@
 
     &__popover--quality {
         // 紧凑面板：280px 宽、圆角卡片，层次用底色与描边区分。
+        // 滚动放在内层容器，本体保持 overflow: visible，避免裁掉 ::before 隐形桥接区。
         left: auto;
         right: 0;
         width: 280px;
         max-width: calc(100vw - var(--space-8));
-        max-height: calc(100dvh - var(--size-player-h) - var(--space-8));
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        scrollbar-width: thin;
-        scrollbar-color: color-mix(in srgb, var(--color-text-primary) 18%, transparent) transparent;
         align-items: stretch;
-        padding: 10px;
-        gap: var(--space-2);
+        padding: 0;
+        gap: 0;
         border: 1px solid var(--color-border-subtle);
         border-radius: 14px;
         background-color: var(--color-bg-modal);
@@ -311,6 +307,22 @@
         &::after {
             display: none;
         }
+    }
+
+    &__quality-scroll {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--space-2);
+        min-height: 0;
+        // 减去 1px 描边 × 2，避免内层滚动区把气泡撑出视口。
+        max-height: calc(100dvh - var(--size-player-h) - var(--space-8) - 2px);
+        padding: 10px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: color-mix(in srgb, var(--color-text-primary) 18%, transparent) transparent;
+        border-radius: inherit;
 
         // 极简细滚动条：透明轨道 + 圆角滑块，悬停时略微加深。
         &::-webkit-scrollbar {

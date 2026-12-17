@@ -98,7 +98,7 @@ export function CompletedTab() {
             {
                 id: 'download-quality',
                 header: t('download.col_quality'),
-                width: 80,
+                width: 88,
                 render: (item) => <DownloadedQualityCell item={item} />,
             },
         ],

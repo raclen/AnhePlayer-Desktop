@@ -903,6 +903,8 @@ test('账号服务支持扫码登录、失效续期重试、每日领取复核�
     const store = { value: null };
     const prefs = new Map([['auto_claim', '0']]);
     let urlAttempts = 0;
+    let recordDay = '2000-01-01';
+    let claimedOnServer = false;
     const transport = async (request) => {
         const url = new URL(request.url);
         const pathname = url.pathname;
@@ -951,10 +953,11 @@ test('账号服务支持扫码登录、失效续期重试、每日领取复核�
         if (pathname === '/youth/v1/activity/get_month_vip_record') {
             return response({
                 status: 1,
-                data: [{ receive_day: '2000-01-01', status: 0 }],
+                data: [{ receive_day: recordDay, status: claimedOnServer ? 1 : 0 }],
             });
         }
         if (pathname === '/youth/v1/recharge/receive_vip_listen_song') {
+            claimedOnServer = true;
             return response({ status: 1, data: {} });
         }
         throw new Error(`unexpected ${request.method} ${pathname}`);
@@ -1044,7 +1047,17 @@ test('账号服务支持扫码登录、失效续期重试、每日领取复核�
     const claimed = await service.claimDailyVip(true);
     assert.equal(claimed, 'CLAIMED');
     assert.equal(service.getState().claimStatus, 'CLAIMED');
+    assert.equal(service.getState().lastClaimTrigger, 'manual');
+    assert.equal(typeof service.getState().lastClaimAt, 'number');
+    const persistedClaim = JSON.parse(prefs.get('claim_result_u-1'));
+    assert.equal(persistedClaim.status, 'CLAIMED');
+    assert.equal(persistedClaim.trigger, 'manual');
+    assert.equal(typeof persistedClaim.claimedAt, 'number');
     await new Promise((resolve) => setTimeout(resolve, 0));
+    recordDay = service.getState().lastClaimDay;
+    const checked = await service.checkDailyVipStatus();
+    assert.equal(checked, 'CLAIMED');
+    assert.equal(service.getState().lastClaimTrigger, 'check');
     const again = await service.claimDailyVip(true);
     assert.equal(again, 'ALREADY_CLAIMED');
     const receiveRequests = requests.filter(
@@ -1054,8 +1067,97 @@ test('账号服务支持扫码登录、失效续期重试、每日领取复核�
 
     await service.logout();
     assert.equal(service.getState().status, 'SIGNED_OUT');
+    assert.equal(service.getState().lastClaimAt, null);
+    assert.equal(service.getState().lastClaimTrigger, null);
     assert.equal(service.isAccountScopeActive(scope), false);
     assert.equal(await service.claimDailyVip(true), 'NEED_LOGIN');
+});
+
+test('领取结果在重启后可恢复且重新检查不主动提交领取', async () => {
+    const saved = {
+        guid: 'claim-installation',
+        dfid: 'claim-dfid',
+        userId: 'u-claim',
+        token: 'token-claim',
+        t1: 't1-claim',
+        nickname: '领取测试',
+        vipType: '0',
+        vipToken: '',
+        renewedAt: Date.now(),
+        accountScope: 'claim-scope',
+        accountExpired: false,
+    };
+    const prefs = new Map([
+        ['auto_claim', '0'],
+        [
+            'claim_result_u-claim',
+            JSON.stringify({
+                day: '2026-12-19',
+                status: 'CLAIMED',
+                message: '今日畅听 VIP 领取成功',
+                checkedAt: 1797600010000,
+                claimedAt: 1797600000000,
+                trigger: 'manual',
+            }),
+        ],
+    ]);
+    const requests = [];
+    const service = new serviceLib.KugouConceptService({
+        transport: async (request) => {
+            const pathname = new URL(request.url).pathname;
+            requests.push(pathname);
+            if (pathname === '/v3/get_my_info') {
+                return response({ status: 1, data: { nickname: '领取测试' } });
+            }
+            if (pathname === '/v1/get_union_vip') {
+                return response({ status: 1, data: { busi_vip: [] } });
+            }
+            if (pathname === '/v5/login_by_token') {
+                return response({
+                    status: 1,
+                    data: { userid: 'u-claim', token: 'token-claim-2', t1: 't1-claim-2' },
+                });
+            }
+            if (pathname === '/youth/v1/activity/get_month_vip_record') {
+                return response({
+                    status: 1,
+                    data: [{ receive_day: '2000-01-01', status: 0 }],
+                });
+            }
+            throw new Error(`unexpected ${request.method} ${pathname}`);
+        },
+        sessionStore: {
+            async read() {
+                return saved;
+            },
+            async write() {},
+            async clear() {},
+        },
+        preferenceStore: {
+            get(key) {
+                return prefs.get(key) ?? null;
+            },
+            set(key, value) {
+                if (value === null) prefs.delete(key);
+                else prefs.set(key, value);
+            },
+        },
+        device: 'claim-device',
+    });
+    await service.initialize();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(service.getState().status, 'SIGNED_IN');
+    assert.equal(service.getState().claimStatus, 'CLAIMED');
+    assert.equal(service.getState().lastClaimTrigger, 'manual');
+    assert.equal(service.getState().lastClaimAt, 1797600000000);
+
+    const checked = await service.checkDailyVipStatus();
+    assert.equal(checked, 'NOT_CLAIMED', service.getState().claimMessage);
+    assert.equal(service.getState().lastClaimTrigger, 'check');
+    assert.equal(requests.filter((path) => path.includes('receive_vip_listen_song')).length, 0);
+    const persisted = JSON.parse(prefs.get('claim_result_u-claim'));
+    assert.equal(persisted.status, 'NOT_CLAIMED');
+    assert.equal(persisted.trigger, 'check');
 });
 
 test('已有登录会话恢复初始化不因资料刷新等待自身而死锁', async () => {

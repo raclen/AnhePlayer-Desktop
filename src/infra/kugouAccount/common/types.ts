@@ -8,10 +8,21 @@ export type KugouClaimStatus =
     | 'CHECKING'
     | 'CLAIMED'
     | 'ALREADY_CLAIMED'
+    | 'NOT_CLAIMED'
     | 'INELIGIBLE'
     | 'ERROR'
     | 'NEED_LOGIN'
     | 'NEED_OFFICIAL_APP';
+export type KugouClaimTrigger = 'auto' | 'manual' | 'check';
+
+export interface IKugouClaimRecord {
+    day: string;
+    status: KugouClaimStatus;
+    message: string;
+    checkedAt: number | null;
+    claimedAt: number | null;
+    trigger: KugouClaimTrigger | null;
+}
 export type KugouRadioModeKey = 'heart' | 'niche' | 'peak';
 export type KugouCollectionType = 'playlist' | 'rank';
 export type KugouPlaybackAccess = 'FULL' | 'PREVIEW' | 'UNKNOWN';
@@ -48,6 +59,9 @@ export interface IKugouAccountState {
     claimStatus: KugouClaimStatus;
     claimMessage: string;
     lastClaimCheck: number | null;
+    lastClaimAt: number | null;
+    lastClaimTrigger: KugouClaimTrigger | null;
+    lastClaimDay: string;
     error: string | null;
     accountScope: string | null;
 }

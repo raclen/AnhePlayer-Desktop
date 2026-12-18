@@ -442,4 +442,29 @@
             background-color: var(--color-fill-hover);
         }
     }
+
+    &__claim-result-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    &__claim-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background-color: #3b82f6;
+
+        &--success {
+            background-color: #22c55e;
+        }
+
+        &--warning {
+            background-color: #f59e0b;
+        }
+
+        &--danger {
+            background-color: #ef4444;
+        }
+    }
 }

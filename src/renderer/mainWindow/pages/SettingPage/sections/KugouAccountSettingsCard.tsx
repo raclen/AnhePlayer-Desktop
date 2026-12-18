@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LogIn, LogOut, RefreshCw, Gift } from 'lucide-react';
+import { ClipboardList, LogIn, LogOut, RefreshCw, Gift } from 'lucide-react';
 import { SettingsCard } from '../components/SettingsCard';
 import { SettingRow } from '../components/SettingRow';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
+import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { KugouLoginPanel } from '@renderer/mainWindow/components/kugou/KugouLoginPanel';
 import {
     errorMessage,
@@ -71,6 +72,8 @@ export function KugouAccountSettingsCard() {
                 showToast(t('kugou.claim_need_login'), { type: 'warn' });
             } else if (result === 'INELIGIBLE') {
                 showToast(t('kugou.claim_ineligible'), { type: 'warn' });
+            } else if (result === 'NOT_CLAIMED') {
+                showToast(t('kugou.claim_status_not_claimed'), { type: 'warn' });
             } else if (result === 'ERROR') {
                 showKugouApiError(
                     kugouConcept.getState().claimMessage || t('kugou.claim_failed'),
@@ -183,16 +186,31 @@ export function KugouAccountSettingsCard() {
                 label={t('kugou.claim_label')}
                 description={state.claimMessage || claimStatusLabel}
                 control={
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        icon={<Gift size={14} />}
-                        disabled={!loggedIn}
-                        loading={claiming || state.claimStatus === 'CHECKING'}
-                        onClick={() => void handleClaim()}
-                    >
-                        {t('kugou.claim_action')}
-                    </Button>
+                    loggedIn ? (
+                        <div className="c-kugou-settings__actions">
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Gift size={14} />}
+                                loading={claiming || state.claimStatus === 'CHECKING'}
+                                onClick={() => void handleClaim()}
+                            >
+                                {t('kugou.claim_action')}
+                            </Button>
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<ClipboardList size={14} />}
+                                onClick={() => showModal('KugouClaimResultModal')}
+                            >
+                                {t('kugou.claim_result_view')}
+                            </Button>
+                        </div>
+                    ) : (
+                        <Button variant="secondary" size="sm" icon={<Gift size={14} />} disabled>
+                            {t('kugou.claim_action')}
+                        </Button>
+                    )
                 }
             />
             <p className="c-kugou-settings__note">{t('kugou.claim_note')}</p>

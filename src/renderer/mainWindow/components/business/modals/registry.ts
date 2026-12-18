@@ -31,6 +31,7 @@ import BackupProgressModal from './BackupProgressModal';
 import LegacyMigrationModal from './LegacyMigrationModal';
 import KugouApiErrorModal from './KugouApiErrorModal';
 import KugouLxDownloadModal from './KugouLxDownloadModal';
+import KugouClaimResultModal from './KugouClaimResultModal';
 
 export const modalRegistry = {
     ExampleModal,
@@ -57,4 +58,5 @@ export const modalRegistry = {
     LegacyMigrationModal,
     KugouApiErrorModal,
     KugouLxDownloadModal,
+    KugouClaimResultModal,
 } as const;

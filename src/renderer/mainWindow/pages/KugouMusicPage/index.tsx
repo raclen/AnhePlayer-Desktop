@@ -4,6 +4,7 @@ import {
     ArrowLeft,
     Download,
     FolderPlus,
+    Gift,
     ListMusic,
     LogIn,
     LogOut,
@@ -77,6 +78,14 @@ export default function KugouMusicPage() {
     const account = useKugouAccountState();
     const loggedIn = account.status === 'SIGNED_IN' && !!account.accountScope;
     const scope = account.accountScope ?? '';
+    const claimTone =
+        account.claimStatus === 'CLAIMED' || account.claimStatus === 'ALREADY_CLAIMED'
+            ? 'success'
+            : account.claimStatus === 'ERROR' || account.claimStatus === 'NEED_LOGIN'
+              ? 'danger'
+              : account.claimStatus === 'NEED_OFFICIAL_APP' || account.claimStatus === 'INELIGIBLE'
+                ? 'warning'
+                : 'info';
 
     const [activeTab, setActiveTab] = useState<KugouTab>('recommend');
     const [showLogin, setShowLogin] = useState(false);
@@ -959,6 +968,19 @@ export default function KugouMusicPage() {
                             </div>
                         </div>
                         <div className="c-kugou-music__actions">
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Gift size={14} />}
+                                onClick={() => showModal('KugouClaimResultModal')}
+                            >
+                                <span className="c-kugou-music__claim-result-label">
+                                    {t('kugou.claim_result_action')}
+                                    <span
+                                        className={`c-kugou-music__claim-dot c-kugou-music__claim-dot--${claimTone}`}
+                                    />
+                                </span>
+                            </Button>
                             <Button
                                 variant="secondary"
                                 size="sm"

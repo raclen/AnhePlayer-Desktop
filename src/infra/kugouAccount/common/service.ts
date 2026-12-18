@@ -53,6 +53,7 @@ import {
     type IKugouAccountPage,
     type IKugouAccountPlaylist,
     type IKugouAccountState,
+    type IKugouClaimRecord,
     type IKugouCollection,
     type IKugouCollectionPage,
     type IKugouHomeData,
@@ -67,6 +68,7 @@ import {
     type IKugouTrackInfo,
     type IKugouTransport,
     type KugouClaimStatus,
+    type KugouClaimTrigger,
     type KugouCollectionType,
     type KugouPlaybackQuality,
     type KugouRadioModeKey,
@@ -216,6 +218,9 @@ export class KugouConceptService {
         claimStatus: 'IDLE',
         claimMessage: '',
         lastClaimCheck: null,
+        lastClaimAt: null,
+        lastClaimTrigger: null,
+        lastClaimDay: '',
         error: null,
         accountScope: null,
     };
@@ -262,6 +267,70 @@ export class KugouConceptService {
         }
     }
 
+    private claimRecordKey(userId: string): string {
+        return `claim_result_${userId}`;
+    }
+
+    private persistClaimRecord(): void {
+        if (!isSessionLoggedIn(this.session)) return;
+        const status = this.state.claimStatus;
+        if (status === 'IDLE' || status === 'CHECKING') return;
+        const record: IKugouClaimRecord = {
+            day: this.state.lastClaimDay || claimDay(this.api.serverNow),
+            status,
+            message: this.state.claimMessage,
+            checkedAt: this.state.lastClaimCheck,
+            claimedAt: this.state.lastClaimAt,
+            trigger: this.state.lastClaimTrigger,
+        };
+        try {
+            this.prefs.set(this.claimRecordKey(this.session.userId), JSON.stringify(record));
+        } catch {
+            // 本地读取失败时不影响本次领取结果展示。
+        }
+    }
+
+    private hydrateClaimRecord(userId: string): void {
+        const raw = this.prefs.get(this.claimRecordKey(userId));
+        if (!raw) return;
+        try {
+            const record = JSON.parse(raw) as Partial<IKugouClaimRecord>;
+            const status = record?.status;
+            if (
+                status !== 'CLAIMED' &&
+                status !== 'ALREADY_CLAIMED' &&
+                status !== 'NOT_CLAIMED' &&
+                status !== 'INELIGIBLE' &&
+                status !== 'ERROR' &&
+                status !== 'NEED_LOGIN' &&
+                status !== 'NEED_OFFICIAL_APP'
+            ) {
+                return;
+            }
+            const trigger =
+                record.trigger === 'auto' ||
+                record.trigger === 'manual' ||
+                record.trigger === 'check'
+                    ? record.trigger
+                    : null;
+            this.setState({
+                claimStatus: status,
+                claimMessage: typeof record.message === 'string' ? record.message : '',
+                lastClaimCheck: typeof record.checkedAt === 'number' ? record.checkedAt : null,
+                lastClaimAt: typeof record.claimedAt === 'number' ? record.claimedAt : null,
+                lastClaimTrigger: trigger,
+                lastClaimDay: typeof record.day === 'string' ? record.day : '',
+            });
+        } catch {
+            // 损坏的历史领取记录直接忽略。
+        }
+    }
+
+    private setClaimState(patch: Partial<IKugouAccountState>, trigger?: KugouClaimTrigger): void {
+        this.setState(trigger ? { ...patch, lastClaimTrigger: trigger } : patch);
+        this.persistClaimRecord();
+    }
+
     public initialize(): Promise<void> {
         if (this.restored) return this.restored;
         this.setState({ status: 'RESTORING', error: null });
@@ -273,6 +342,9 @@ export class KugouConceptService {
                 await this.sessionStore.write(this.session);
                 this.version += 1;
                 this.publishSession();
+                if (isSessionLoggedIn(this.session)) {
+                    this.hydrateClaimRecord(this.session.userId);
+                }
                 restoredOk = true;
             } catch {
                 this.session = createEmptySession();
@@ -451,8 +523,13 @@ export class KugouConceptService {
         this.setState({
             claimStatus: 'IDLE',
             claimMessage: '',
+            lastClaimCheck: null,
+            lastClaimAt: null,
+            lastClaimTrigger: null,
+            lastClaimDay: '',
             vipDescription: '',
         });
+        this.hydrateClaimRecord(userId);
         this.onForeground();
         void this.optional(() => this.refreshAccount());
     }
@@ -583,7 +660,9 @@ export class KugouConceptService {
             claimStatus: 'NEED_LOGIN',
             error: '酷狗登录已失效，请重新登录',
             lastClaimCheck: this.api.serverNow,
+            lastClaimDay: claimDay(this.api.serverNow),
         });
+        this.persistClaimRecord();
         try {
             await this.sessionStore.write(next);
         } catch {
@@ -814,6 +893,9 @@ export class KugouConceptService {
             claimStatus: 'IDLE',
             claimMessage: '',
             lastClaimCheck: null,
+            lastClaimAt: null,
+            lastClaimTrigger: null,
+            lastClaimDay: '',
             error: null,
             accountScope: null,
         });
@@ -850,8 +932,17 @@ export class KugouConceptService {
     }
 
     public claimDailyVip(manual = false): Promise<KugouClaimStatus> {
+        return this.runClaimAction(manual ? 'manual' : 'auto');
+    }
+
+    /** 仅重新检查领取状态与本地记录，不主动提交领取（自动领取开关关闭时也可用）。 */
+    public checkDailyVipStatus(): Promise<KugouClaimStatus> {
+        return this.runClaimAction('check');
+    }
+
+    private runClaimAction(trigger: KugouClaimTrigger): Promise<KugouClaimStatus> {
         if (this.claimPromise) return this.claimPromise;
-        const run = this.claimDailyVipInternal(manual);
+        const run = this.claimDailyVipInternal(trigger);
         this.claimPromise = run;
         void run.finally(() => {
             if (this.claimPromise === run) this.claimPromise = null;
@@ -859,17 +950,21 @@ export class KugouConceptService {
         return run;
     }
 
-    private async claimDailyVipInternal(manual: boolean): Promise<KugouClaimStatus> {
+    private async claimDailyVipInternal(trigger: KugouClaimTrigger): Promise<KugouClaimStatus> {
+        const manual = trigger === 'manual';
+        const isCheck = trigger === 'check';
         await this.awaitRestored();
         if (!isSessionLoggedIn(this.session) || this.state.status === 'EXPIRED') {
             this.setState({
                 claimStatus: 'NEED_LOGIN',
                 claimMessage: '请先登录酷狗账号',
                 lastClaimCheck: this.api.serverNow,
+                lastClaimTrigger: trigger,
+                lastClaimDay: claimDay(this.api.serverNow),
             });
             return 'NEED_LOGIN';
         }
-        if (!manual && !this.state.autoClaimVip) return 'IDLE';
+        if (trigger === 'auto' && !this.state.autoClaimVip) return 'IDLE';
         const checkingUser = this.session.userId;
         try {
             await this.requireAccount();
@@ -877,14 +972,19 @@ export class KugouConceptService {
         } catch {
             if (this.session.userId !== checkingUser) return 'IDLE';
             const status: KugouClaimStatus = this.accountUnavailable() ? 'NEED_LOGIN' : 'ERROR';
-            this.setState({
-                claimStatus: status,
-                claimMessage:
-                    status === 'NEED_LOGIN'
-                        ? '请重新登录酷狗账号'
-                        : '账号或网络状态尚未确认，请稍后重试',
-                lastClaimCheck: this.api.serverNow,
-            });
+            const now = this.api.serverNow;
+            this.setClaimState(
+                {
+                    claimStatus: status,
+                    claimMessage:
+                        status === 'NEED_LOGIN'
+                            ? '请重新登录酷狗账号'
+                            : '账号或网络状态尚未确认，请稍后重试',
+                    lastClaimCheck: now,
+                    lastClaimDay: claimDay(now),
+                },
+                trigger,
+            );
             return status;
         }
         const expected = this.version;
@@ -892,29 +992,39 @@ export class KugouConceptService {
         const day = claimDay(this.api.serverNow);
         const key = `claim_${current.userId}_${day}`;
         const pendingKey = `pending_${key}`;
-        if (this.prefs.get(key) === '1') {
+        if (trigger !== 'check' && this.prefs.get(key) === '1') {
             this.checkVersion(expected);
-            this.setState({
-                claimStatus: 'ALREADY_CLAIMED',
-                claimMessage: '今日免费 VIP 权益已领取（不代表已升级概念版 VIP）',
-                lastClaimCheck: this.api.serverNow,
-            });
+            const now = this.api.serverNow;
+            this.setClaimState(
+                {
+                    claimStatus: 'ALREADY_CLAIMED',
+                    claimMessage: '今日免费 VIP 权益已领取（不代表已升级概念版 VIP）',
+                    lastClaimCheck: now,
+                    lastClaimDay: day,
+                    lastClaimAt: this.state.lastClaimAt ?? now,
+                },
+                trigger,
+            );
             return 'ALREADY_CLAIMED';
         }
         const attemptKey = `attempt_${current.userId}`;
         const lastAttempt = Number(this.prefs.get(attemptKey) ?? 0);
         if (
-            !manual &&
+            trigger === 'auto' &&
             this.api.serverNow - lastAttempt >= 0 &&
             this.api.serverNow - lastAttempt < CLAIM_RETRY_MS
         ) {
             return this.state.claimStatus;
         }
         this.checkVersion(expected);
+        const previouslyClaimed =
+            this.state.claimStatus === 'CLAIMED' && this.state.lastClaimDay === day;
         this.setState({
             claimStatus: 'CHECKING',
             claimMessage: '正在检查今日领取状态',
             lastClaimCheck: this.api.serverNow,
+            lastClaimTrigger: trigger,
+            lastClaimDay: day,
         });
         this.prefs.set(attemptKey, String(this.api.serverNow));
         try {
@@ -932,12 +1042,68 @@ export class KugouConceptService {
             }
             const already = parser.containsClaimDate(record, day);
             const pending = this.prefs.get(pendingKey) === '1';
+
+            if (isCheck) {
+                if (already) {
+                    const status: KugouClaimStatus = previouslyClaimed
+                        ? 'CLAIMED'
+                        : 'ALREADY_CLAIMED';
+                    this.prefs.set(key, '1');
+                    this.prefs.set(pendingKey, null);
+                    const now = this.api.serverNow;
+                    this.setClaimState(
+                        {
+                            claimStatus: status,
+                            claimMessage:
+                                status === 'CLAIMED'
+                                    ? '今日畅听 VIP 领取成功'
+                                    : '服务端已确认今日免费权益领取（会员类型请查看账号资料）',
+                            lastClaimCheck: now,
+                            lastClaimDay: day,
+                            lastClaimAt: this.state.lastClaimAt ?? now,
+                        },
+                        trigger,
+                    );
+                    return status;
+                }
+                if (pending) {
+                    const now = this.api.serverNow;
+                    this.setClaimState(
+                        {
+                            claimStatus: 'ERROR',
+                            claimMessage: '上次领取结果待服务端确认，暂不重复提交',
+                            lastClaimCheck: now,
+                            lastClaimDay: day,
+                        },
+                        trigger,
+                    );
+                    return 'ERROR';
+                }
+                this.prefs.set(key, null);
+                const now = this.api.serverNow;
+                this.setClaimState(
+                    {
+                        claimStatus: 'NOT_CLAIMED',
+                        claimMessage: '今日畅听 VIP 尚未领取，可点击检查并领取',
+                        lastClaimCheck: now,
+                        lastClaimDay: day,
+                    },
+                    trigger,
+                );
+                return 'NOT_CLAIMED';
+            }
+
             if (pending && !already) {
-                this.setState({
-                    claimStatus: 'ERROR',
-                    claimMessage: '上次领取结果待服务端确认，暂不重复提交',
-                    lastClaimCheck: this.api.serverNow,
-                });
+                const now = this.api.serverNow;
+                this.setClaimState(
+                    {
+                        claimStatus: 'ERROR',
+                        claimMessage: '上次领取结果待服务端确认，暂不重复提交',
+                        lastClaimCheck: now,
+                        lastClaimDay: day,
+                    },
+                    trigger,
+                );
                 return 'ERROR';
             }
             if (!already) {
@@ -960,13 +1126,19 @@ export class KugouConceptService {
             const status: KugouClaimStatus = already ? 'ALREADY_CLAIMED' : 'CLAIMED';
             this.prefs.set(key, '1');
             this.prefs.set(pendingKey, null);
-            this.setState({
-                claimStatus: status,
-                claimMessage: already
-                    ? '服务端已确认今日免费权益领取（会员类型请查看账号资料）'
-                    : '今日畅听 VIP 领取成功',
-                lastClaimCheck: this.api.serverNow,
-            });
+            const now = this.api.serverNow;
+            this.setClaimState(
+                {
+                    claimStatus: status,
+                    claimMessage: already
+                        ? '服务端已确认今日免费权益领取（会员类型请查看账号资料）'
+                        : '今日畅听 VIP 领取成功',
+                    lastClaimCheck: now,
+                    lastClaimDay: day,
+                    lastClaimAt: now,
+                },
+                trigger,
+            );
             void this.optional(() => this.refreshAccount());
             return status;
         } catch (error) {
@@ -993,15 +1165,24 @@ export class KugouConceptService {
                 NEED_LOGIN: '登录已失效，请重新登录',
                 INELIGIBLE: '当前账号暂不符合领取条件，请在官方客户端查看资格',
                 ERROR: errorMessage(error, '领取未完成，请检查网络或稍后复核'),
+                NOT_CLAIMED: '今日畅听 VIP 尚未领取，可点击检查并领取',
                 IDLE: '',
                 CHECKING: '',
                 CLAIMED: '',
             };
-            this.setState({
-                claimStatus: status,
-                claimMessage: messages[status],
-                lastClaimCheck: this.api.serverNow,
-            });
+            const now = this.api.serverNow;
+            this.setClaimState(
+                {
+                    claimStatus: status,
+                    claimMessage: messages[status],
+                    lastClaimCheck: now,
+                    lastClaimDay: day,
+                    ...(status === 'ALREADY_CLAIMED' && this.state.lastClaimAt == null
+                        ? { lastClaimAt: now }
+                        : {}),
+                },
+                trigger,
+            );
             return status;
         }
     }

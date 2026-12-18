@@ -54,6 +54,7 @@ const QualityPopover = memo(function QualityPopover() {
     const activeSourceHash = useActiveSourceHash();
     const [defaultQuality, setDefaultQuality] = useConfigValue('playMusic.defaultQuality');
     const [scope, setScope] = useState<'track' | 'default'>('track');
+    const [chosenSource, setChosenSource] = useState<string | null | undefined>(undefined);
     const [hovered, setHovered] = useState(false);
     const [pinned, setPinned] = useState(false);
     const [changing, setChanging] = useState(false);
@@ -69,9 +70,22 @@ const QualityPopover = memo(function QualityPopover() {
     const currentPlatform = current?.platform;
     const isLocal = currentPlatform === LOCAL_PLUGIN_NAME;
     const canSwitch = current != null && !isLocal && !isRadioMedia(current);
-    const selected =
-        scope === 'track' ? (override ?? source?.resolvedQuality) : (defaultQuality ?? 'standard');
+    const defaultQualityValue = defaultQuality ?? 'standard';
+    // 当前实际生效的档位；override 只在切换成功且解析档位一致时写入，降级时以解析结果为准。
+    const selectedQuality: IMusic.IQualityKey =
+        scope === 'track'
+            ? (override ??
+              source?.resolvedQuality ??
+              source?.requestedQuality ??
+              defaultQualityValue)
+            : defaultQualityValue;
     const spec = inspected?.source === source ? inspected.spec : null;
+    const currentKey = current ? `${current.platform}:${current.id}` : '';
+
+    // 切换歌曲后恢复默认来源选择（当前平台可用时选中当前平台，否则回退自动）。
+    useEffect(() => {
+        setChosenSource(undefined);
+    }, [currentKey]);
 
     // 手动换源候选：已启用、能取流的在线音源；同平台放在前面
     const sourceCandidates = useMemo<ISourceCandidate[]>(() => {
@@ -96,8 +110,47 @@ const QualityPopover = memo(function QualityPopover() {
             }))
             .sort((left, right) => Number(right.sameCatalog) - Number(left.sameCatalog));
     }, [open, canSwitch, currentPlatform, plugins, pluginMeta, activeSourceHash]);
-    // 只有用户主动选定的来源才标记选中；自动换源落到别的插件不算手动选择
-    const selectedSourceHash = source?.manual ? (source.pluginHash ?? null) : null;
+
+    // 打开面板时自动检测未检测过的音源节点；绿色正常、红色接口异常。
+    useEffect(() => {
+        if (!open || sourceCandidates.length === 0) return;
+        const pending = sourceCandidates
+            .map((candidate) => candidate.hash)
+            .filter(
+                (hash) =>
+                    availability[hash] == null &&
+                    !(source?.provider === 'plugin' && source.pluginHash === hash),
+            );
+        if (pending.length === 0) return;
+        void pluginManager.checkPluginsAvailability(pending).catch(() => {});
+    }, [open, sourceCandidates, availability, source?.provider, source?.pluginHash]);
+
+    const isCandidatePlaying = (hash: string) =>
+        source?.provider === 'plugin' && source.pluginHash === hash;
+    const isCandidateUnavailable = (hash: string) =>
+        !isCandidatePlaying(hash) && availability[hash]?.state === 'unavailable';
+    const currentPluginHash =
+        canSwitch && currentPlatform != null
+            ? pluginManager.getPluginByPlatform(currentPlatform)?.hash
+            : undefined;
+    const currentCandidate = sourceCandidates.find(
+        (candidate) => candidate.hash === currentPluginHash,
+    );
+    const currentPlatformUnavailable = currentCandidate
+        ? isCandidateUnavailable(currentCandidate.hash)
+        : false;
+    // 默认选中当前平台；当前平台不可用时回退「自动（按音源顺序）」。
+    const defaultSourceSelection =
+        currentCandidate && !currentPlatformUnavailable ? currentCandidate.hash : null;
+    const selectedSourceHash: string | null =
+        chosenSource === undefined
+            ? defaultSourceSelection
+            : chosenSource === null || sourceCandidates.some((c) => c.hash === chosenSource)
+              ? chosenSource
+              : defaultSourceSelection;
+    const selectedCandidate = selectedSourceHash
+        ? sourceCandidates.find((candidate) => candidate.hash === selectedSourceHash)
+        : undefined;
     // 单个音源包只在标题展示脚本名；多个包时保留行内名称，避免同名平台无法区分。
     const firstCandidate = sourceCandidates[0];
     const sharedScriptName =
@@ -167,7 +220,7 @@ const QualityPopover = memo(function QualityPopover() {
         source?.pluginHash,
         false,
     );
-    const sourceRoute = !source
+    const legacyRoute = !source
         ? null
         : source.provider === 'downloaded'
           ? t('quality.route_downloaded')
@@ -194,24 +247,38 @@ const QualityPopover = memo(function QualityPopover() {
                           interpolation: { escapeValue: false },
                       })
                     : sourcePlatform;
-    const requestedQuality = source?.requestedQuality
-        ? t(`quality.${source.requestedQuality}`)
-        : t('quality.unknown');
-    const resolvedQuality = source?.resolvedQuality
-        ? t(`quality.${source.resolvedQuality}`)
-        : t('quality.unknown');
-    // 相同档位只显示一次；发生降级时保留请求 → 解析，不把请求档位当作实际音质。
+    // 顶部「播放线路」同步当前选中来源；自动且当前平台不可用时给出降级提示。
+    const routeText =
+        !canSwitch || (source && source.provider !== 'plugin')
+            ? (legacyRoute ?? (isLocal ? t('quality.route_local') : t('quality.route_pending')))
+            : selectedSourceHash !== null && selectedCandidate
+              ? selectedCandidate.platformLabel
+              : currentPlatformUnavailable
+                ? t('quality.route_auto_unavailable')
+                : t('quality.source_auto');
+    const describeQuality = (quality: IMusic.IQualityKey) =>
+        `${t(`quality.${quality}_name`)} (${QUALITY_SPECS[quality]})`;
+    // 相同档位只显示一次；发生降级时保留 请求 → 解析，不把请求档位当作实际音质。
     const requestResult =
-        requestedQuality === resolvedQuality
-            ? resolvedQuality
-            : `${requestedQuality} → ${resolvedQuality}`;
+        scope === 'track' &&
+        source?.requestedQuality &&
+        source.resolvedQuality &&
+        source.requestedQuality !== source.resolvedQuality
+            ? `${describeQuality(source.requestedQuality)} → ${describeQuality(source.resolvedQuality)}`
+            : describeQuality(selectedQuality);
 
     const selectSource = async (pluginHash: string | null) => {
         if (!canSwitch || changing) return;
+        if (pluginHash && isCandidateUnavailable(pluginHash)) {
+            showToast(t('quality.source_unhealthy'), { type: 'warn' });
+            return;
+        }
         setChanging(true);
         try {
             const changed = await trackPlayer.setPlaybackSource(pluginHash).catch(() => false);
-            if (!changed && isSameMedia(current, store.get(currentMusicAtom))) {
+            if (changed) {
+                setChosenSource(pluginHash);
+            } else if (isSameMedia(current, store.get(currentMusicAtom))) {
                 showToast(t('playback.source_switch_failed'), { type: 'warn' });
             }
         } finally {
@@ -251,7 +318,7 @@ const QualityPopover = memo(function QualityPopover() {
                 }}
             >
                 {source?.resolvedQuality
-                    ? t(`quality.${source.resolvedQuality}`)
+                    ? t(`quality.${source.resolvedQuality}_name`)
                     : t('quality.label')}
             </button>
 
@@ -261,201 +328,81 @@ const QualityPopover = memo(function QualityPopover() {
                     className="l-player-bar__popover l-player-bar__popover--quality is-visible"
                     aria-label={t('quality.switch')}
                 >
-                    <div className="l-player-bar__quality-summary">
-                        {source && sourceRoute ? (
-                            <>
-                                <div className="l-player-bar__quality-summary-row">
-                                    <span className="l-player-bar__quality-summary-label">
-                                        {t('quality.route_label')}
+                    <div className="l-player-bar__quality-scroll">
+                        <div className="l-player-bar__quality-summary">
+                            <div className="l-player-bar__quality-summary-row">
+                                <span className="l-player-bar__quality-summary-label">
+                                    {t('quality.route_label')}
+                                </span>
+                                <span className="l-player-bar__quality-summary-value">
+                                    {routeText}
+                                </span>
+                            </div>
+                            <div className="l-player-bar__quality-summary-row l-player-bar__quality-summary-row--result">
+                                <span className="l-player-bar__quality-summary-label">
+                                    {t('quality.request_parse')}
+                                </span>
+                                <span className="l-player-bar__quality-summary-value">
+                                    {requestResult}
+                                </span>
+                            </div>
+                            {spec && (
+                                <div className="l-player-bar__quality-verification">
+                                    <span className="l-player-bar__quality-verified">
+                                        <span className="l-player-bar__quality-verified-dot" />
+                                        {t('quality.verified')}
                                     </span>
-                                    <span className="l-player-bar__quality-summary-value">
-                                        {sourceRoute}
+                                    <span className="l-player-bar__quality-stream-spec">
+                                        {`${spec.format} · ${spec.sampleRate / 1000} kHz${spec.bitDepth ? ` · ${spec.bitDepth} bit` : ''}`}
                                     </span>
                                 </div>
-                                <div className="l-player-bar__quality-summary-row l-player-bar__quality-summary-row--result">
-                                    <span className="l-player-bar__quality-summary-label">
-                                        {t('quality.request_parse')}
-                                    </span>
-                                    <span className="l-player-bar__quality-summary-value">
-                                        {requestResult}
-                                    </span>
-                                </div>
-                                {spec && (
-                                    <div className="l-player-bar__quality-verification">
-                                        <span className="l-player-bar__quality-verified">
-                                            <span className="l-player-bar__quality-verified-dot" />
-                                            {t('quality.verified')}
-                                        </span>
-                                        <span className="l-player-bar__quality-stream-spec">
-                                            {`${spec.format} · ${spec.sampleRate / 1000} kHz${spec.bitDepth ? ` · ${spec.bitDepth} bit` : ''}`}
-                                        </span>
-                                    </div>
-                                )}
-                            </>
-                        ) : (
-                            <p className="l-player-bar__quality-note">
-                                {t('quality.route_pending')}
-                            </p>
-                        )}
-                    </div>
-                    <div className="l-player-bar__quality-scope">
-                        <button
-                            type="button"
-                            className="l-player-bar__quality-scope-btn"
-                            aria-pressed={scope === 'track'}
-                            onClick={() => setScope('track')}
-                        >
-                            {t('quality.this_track')}
-                        </button>
-                        <button
-                            type="button"
-                            className="l-player-bar__quality-scope-btn"
-                            aria-pressed={scope === 'default'}
-                            onClick={() => setScope('default')}
-                        >
-                            {t('quality.default_preference')}
-                        </button>
-                    </div>
-                    {scope === 'track' && !canSwitch ? (
-                        <p className="l-player-bar__quality-note">
-                            {t('quality.track_unavailable')}
-                        </p>
-                    ) : (
-                        <div className="l-player-bar__quality-list">
-                            {QUALITY_OPTIONS.map((quality) => (
-                                <button
-                                    key={quality}
-                                    type="button"
-                                    className={cn(
-                                        'l-player-bar__quality-option',
-                                        selected === quality && 'is-active',
-                                    )}
-                                    disabled={scope === 'track' && changing}
-                                    aria-pressed={selected === quality}
-                                    onClick={() => void selectQuality(quality)}
-                                >
-                                    <span className="l-player-bar__quality-option-label">
-                                        <span className="l-player-bar__quality-name">
-                                            {t(`quality.${quality}_name`)}
-                                        </span>
-                                        <span className="l-player-bar__quality-spec">
-                                            {QUALITY_SPECS[quality]}
-                                        </span>
-                                    </span>
-                                    {selected === quality && (
-                                        <Check
-                                            size={18}
-                                            className="l-player-bar__quality-option-check"
-                                            aria-hidden
-                                        />
-                                    )}
-                                </button>
-                            ))}
+                            )}
                         </div>
-                    )}
-                    {scope === 'default' && (
-                        <p className="l-player-bar__quality-note">
-                            {t('quality.default_next_track')}
-                        </p>
-                    )}
-                    <div className="l-player-bar__source-header">
-                        <div className="l-player-bar__source-title">
-                            {t('quality.source_title')}
-                        </div>
-                        {sharedScriptName && (
-                            <span className="l-player-bar__source-package" title={sharedScriptName}>
-                                {sharedScriptName}
-                            </span>
-                        )}
-                    </div>
-                    {!canSwitch ? (
-                        <p className="l-player-bar__quality-note">{t('quality.source_blocked')}</p>
-                    ) : (
-                        <div className="l-player-bar__source-list">
+                        <div className="l-player-bar__quality-scope">
                             <button
                                 type="button"
-                                className={cn(
-                                    'l-player-bar__quality-option l-player-bar__quality-option--auto',
-                                    selectedSourceHash === null && 'is-active',
-                                )}
-                                disabled={changing}
-                                aria-pressed={selectedSourceHash === null}
-                                onClick={() => void selectSource(null)}
+                                className="l-player-bar__quality-scope-btn"
+                                aria-pressed={scope === 'track'}
+                                onClick={() => setScope('track')}
                             >
-                                <span className="l-player-bar__quality-option-label">
-                                    {t('quality.source_auto')}
-                                </span>
-                                {selectedSourceHash === null && (
-                                    <Check
-                                        size={18}
-                                        className="l-player-bar__quality-option-check"
-                                        aria-hidden
-                                    />
-                                )}
+                                {t('quality.this_track')}
                             </button>
-                            {sourceCandidates.map((candidate) => {
-                                const isCurrent = source?.pluginHash === candidate.hash;
-                                const checked = availability[candidate.hash];
-                                // 红绿灯仅复用上次手动检测结果；未检测保持中性，不额外取流探测。
-                                const status = isCurrent ? 'current' : checked?.state;
-                                const statusLabel = isCurrent
-                                    ? t('quality.source_current')
-                                    : checked?.checkedAt
-                                      ? `${t('quality.source_last_check')}${t(`plugin.source_${checked.state}`)} · ${new Date(checked.checkedAt).toLocaleString()}${checked.message ? ` · ${checked.message}` : ''}`
-                                      : t(`plugin.source_${checked?.state ?? 'unchecked'}`);
-                                return (
+                            <button
+                                type="button"
+                                className="l-player-bar__quality-scope-btn"
+                                aria-pressed={scope === 'default'}
+                                onClick={() => setScope('default')}
+                            >
+                                {t('quality.default_preference')}
+                            </button>
+                        </div>
+                        {scope === 'track' && !canSwitch ? (
+                            <p className="l-player-bar__quality-note">
+                                {t('quality.track_unavailable')}
+                            </p>
+                        ) : (
+                            <div className="l-player-bar__quality-list">
+                                {QUALITY_OPTIONS.map((quality) => (
                                     <button
-                                        key={candidate.hash}
+                                        key={quality}
                                         type="button"
                                         className={cn(
-                                            'l-player-bar__quality-option l-player-bar__quality-option--source',
-                                            selectedSourceHash === candidate.hash && 'is-active',
+                                            'l-player-bar__quality-option',
+                                            selectedQuality === quality && 'is-active',
                                         )}
-                                        disabled={changing}
-                                        aria-pressed={selectedSourceHash === candidate.hash}
-                                        title={
-                                            candidate.scriptName
-                                                ? `${candidate.platformLabel} · ${candidate.scriptName}`
-                                                : candidate.platformLabel
-                                        }
-                                        onClick={() => void selectSource(candidate.hash)}
+                                        disabled={scope === 'track' && changing}
+                                        aria-pressed={selectedQuality === quality}
+                                        onClick={() => void selectQuality(quality)}
                                     >
-                                        <span
-                                            className={cn(
-                                                'l-player-bar__source-status',
-                                                (status === 'current' || status === 'available') &&
-                                                    'is-available',
-                                                status === 'unavailable' && 'is-unavailable',
-                                            )}
-                                            role="img"
-                                            aria-label={statusLabel}
-                                            title={statusLabel}
-                                        />
-                                        <span className="l-player-bar__source-details">
-                                            <span className="l-player-bar__source-platform">
-                                                {candidate.platformLabel}
+                                        <span className="l-player-bar__quality-option-label">
+                                            <span className="l-player-bar__quality-name">
+                                                {t(`quality.${quality}_name`)}
                                             </span>
-                                            {!sharedScriptName && candidate.scriptName && (
-                                                <span className="l-player-bar__source-script">
-                                                    {candidate.scriptName}
-                                                </span>
-                                            )}
+                                            <span className="l-player-bar__quality-spec">
+                                                {QUALITY_SPECS[quality]}
+                                            </span>
                                         </span>
-                                        <span className="l-player-bar__source-meta">
-                                            {candidate.sameCatalog && candidate.version && (
-                                                <span className="l-player-bar__source-version">
-                                                    {/^v/i.test(candidate.version)
-                                                        ? candidate.version
-                                                        : `v${candidate.version}`}
-                                                </span>
-                                            )}
-                                            {!candidate.sameCatalog && (
-                                                <span className="l-player-bar__source-cross">
-                                                    {t('quality.source_cross_platform')}
-                                                </span>
-                                            )}
-                                        </span>
-                                        {selectedSourceHash === candidate.hash && (
+                                        {selectedQuality === quality && (
                                             <Check
                                                 size={18}
                                                 className="l-player-bar__quality-option-check"
@@ -463,15 +410,133 @@ const QualityPopover = memo(function QualityPopover() {
                                             />
                                         )}
                                     </button>
-                                );
-                            })}
-                            {sourceCandidates.length === 0 && (
-                                <p className="l-player-bar__quality-note">
-                                    {t('quality.source_none')}
-                                </p>
+                                ))}
+                            </div>
+                        )}
+                        {scope === 'default' && (
+                            <p className="l-player-bar__quality-note">
+                                {t('quality.default_next_track')}
+                            </p>
+                        )}
+                        <div className="l-player-bar__source-header">
+                            <div className="l-player-bar__source-title">
+                                {t('quality.source_title')}
+                            </div>
+                            {sharedScriptName && (
+                                <span
+                                    className="l-player-bar__source-package"
+                                    title={sharedScriptName}
+                                >
+                                    {sharedScriptName}
+                                </span>
                             )}
                         </div>
-                    )}
+                        {!canSwitch ? (
+                            <p className="l-player-bar__quality-note">
+                                {t('quality.source_blocked')}
+                            </p>
+                        ) : (
+                            <div className="l-player-bar__source-list">
+                                <button
+                                    type="button"
+                                    className={cn(
+                                        'l-player-bar__quality-option l-player-bar__quality-option--auto',
+                                        selectedSourceHash === null && 'is-active',
+                                    )}
+                                    disabled={changing}
+                                    aria-pressed={selectedSourceHash === null}
+                                    onClick={() => void selectSource(null)}
+                                >
+                                    <span className="l-player-bar__quality-option-label">
+                                        {t('quality.source_auto')}
+                                    </span>
+                                    {selectedSourceHash === null && (
+                                        <Check
+                                            size={18}
+                                            className="l-player-bar__quality-option-check"
+                                            aria-hidden
+                                        />
+                                    )}
+                                </button>
+                                {sourceCandidates.map((candidate) => {
+                                    const isCurrent = source?.pluginHash === candidate.hash;
+                                    const checked = availability[candidate.hash];
+                                    // 绿色表示节点可用，红色表示接口异常；检测中/未检测保持中性。
+                                    const status = isCurrent ? 'current' : checked?.state;
+                                    const statusLabel = isCurrent
+                                        ? t('quality.source_current')
+                                        : checked?.checkedAt
+                                          ? `${t('quality.source_last_check')}${t(`plugin.source_${checked.state}`)} · ${new Date(checked.checkedAt).toLocaleString()}${checked.message ? ` · ${checked.message}` : ''}`
+                                          : t(`plugin.source_${checked?.state ?? 'unchecked'}`);
+                                    return (
+                                        <button
+                                            key={candidate.hash}
+                                            type="button"
+                                            className={cn(
+                                                'l-player-bar__quality-option l-player-bar__quality-option--source',
+                                                selectedSourceHash === candidate.hash &&
+                                                    'is-active',
+                                            )}
+                                            disabled={changing}
+                                            aria-pressed={selectedSourceHash === candidate.hash}
+                                            title={
+                                                candidate.scriptName
+                                                    ? `${candidate.platformLabel} · ${candidate.scriptName}`
+                                                    : candidate.platformLabel
+                                            }
+                                            onClick={() => void selectSource(candidate.hash)}
+                                        >
+                                            <span
+                                                className={cn(
+                                                    'l-player-bar__source-status',
+                                                    (status === 'current' ||
+                                                        status === 'available') &&
+                                                        'is-available',
+                                                    status === 'unavailable' && 'is-unavailable',
+                                                )}
+                                                role="img"
+                                                aria-label={statusLabel}
+                                                title={statusLabel}
+                                            />
+                                            <span className="l-player-bar__source-details">
+                                                <span className="l-player-bar__source-platform">
+                                                    {candidate.platformLabel}
+                                                </span>
+                                            </span>
+                                            <span className="l-player-bar__source-meta">
+                                                {selectedSourceHash !== candidate.hash &&
+                                                    candidate.sameCatalog &&
+                                                    candidate.version && (
+                                                        <span className="l-player-bar__source-version">
+                                                            {/^v/i.test(candidate.version)
+                                                                ? candidate.version
+                                                                : `v${candidate.version}`}
+                                                        </span>
+                                                    )}
+                                                {!candidate.sameCatalog && (
+                                                    <span className="l-player-bar__source-cross">
+                                                        {t('quality.source_cross_platform')}
+                                                    </span>
+                                                )}
+                                            </span>
+                                            {selectedSourceHash === candidate.hash && (
+                                                <Check
+                                                    size={18}
+                                                    className="l-player-bar__quality-option-check"
+                                                    aria-hidden
+                                                />
+                                            )}
+                                        </button>
+                                    );
+                                })}
+                                {sourceCandidates.length === 0 && (
+                                    <p className="l-player-bar__quality-note">
+                                        {t('quality.source_none')}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                    </div>
                 </section>
             )}
         </div>

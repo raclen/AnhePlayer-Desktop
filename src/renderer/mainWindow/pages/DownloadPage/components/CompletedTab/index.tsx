@@ -12,8 +12,13 @@ import { RequestStatus } from '@common/constant';
 import appConfig from '@infra/appConfig/renderer';
 import musicSheet, { useCurrentMusicList, useIsLoadingSheet } from '@infra/musicSheet/renderer';
 import { DOWNLOADED_SHEET_ID } from '@infra/musicSheet/common/constant';
+import { useMusicDownloaded } from '@infra/downloadManager/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
-import { SongTable, type RowInteractionDetail } from '../../../../components/business/SongTable';
+import {
+    SongTable,
+    type RowInteractionDetail,
+    type SongTableExtraColumn,
+} from '../../../../components/business/SongTable';
 import { FavoriteButton } from '../../../../components/business/FavoriteButton';
 import { DownloadButton } from '../../../../components/business/DownloadButton';
 import { SongToolbar } from '../../../../components/ui/SongToolbar';
@@ -21,6 +26,19 @@ import { ListFooter } from '../../../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../../../components/ui/ContextMenu/contextMenuManager';
 import './index.scss';
+
+/** 已下载歌曲的下载品质单元格 */
+function DownloadedQualityCell({ item }: { item: IMusic.IMusicItemBase }) {
+    const { t } = useTranslation();
+    const downloaded = useMusicDownloaded(item);
+    const quality = downloaded?.quality;
+
+    return (
+        <span className="p-download__quality-badge">
+            {quality ? t(`quality.${quality}_name`) : '-'}
+        </span>
+    );
+}
 
 /**
  * CompletedTab — 已完成 Tab
@@ -74,6 +92,18 @@ export function CompletedTab() {
     }, [filteredList]);
 
     const isSearching = deferredSearchValue.trim().length > 0;
+
+    const extraColumns = useMemo<SongTableExtraColumn[]>(
+        () => [
+            {
+                id: 'download-quality',
+                header: t('download.col_quality'),
+                width: 88,
+                render: (item) => <DownloadedQualityCell item={item} />,
+            },
+        ],
+        [t],
+    );
 
     const handleRowDoubleClick = useCallback(
         ({ item }: RowInteractionDetail) => {
@@ -156,6 +186,7 @@ export function CompletedTab() {
                             <DownloadButton musicItem={item} size="sm" />
                         </>
                     )}
+                    extraColumns={extraColumns}
                     onRowDoubleClick={handleRowDoubleClick}
                     onRowContextMenu={handleRowContextMenu}
                 />

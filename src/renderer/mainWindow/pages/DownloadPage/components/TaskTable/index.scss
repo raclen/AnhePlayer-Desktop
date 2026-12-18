@@ -20,22 +20,27 @@
     padding: var(--space-3) var(--space-4);
 
     &--artist {
-        width: 18%;
+        width: 14%;
     }
 
     &--album {
-        width: 16%;
+        width: 12%;
+    }
+
+    &--quality {
+        width: 80px;
     }
 
     &--size {
-        width: 120px;
+        width: 88px;
     }
 
     &--status {
-        width: 160px;
+        width: 132px;
     }
 
     &--actions {
+        // 两个 32px 操作按钮 + 4px 间距 + 左右 16px 内边距。
         width: 100px;
         text-align: right;
     }
@@ -64,6 +69,12 @@
     &--size {
         font-size: var(--text-caption-size);
         font-variant-numeric: tabular-nums;
+    }
+
+    // 品质徽标需要完整展示，收紧左右内边距避免四字档位被裁切。
+    &--quality {
+        padding-left: var(--space-2);
+        padding-right: var(--space-2);
     }
 
     &--actions {

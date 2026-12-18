@@ -560,6 +560,7 @@
         "col_title": "标题",
         "col_artist": "歌手",
         "col_album": "专辑",
+        "col_quality": "品质",
         "col_size": "大小",
         "col_status": "状态",
         "col_actions": "操作",
@@ -959,6 +960,7 @@
         "route_account": "网易云账号线路",
         "route_cross_platform": "{{original}} → {{platform}}",
         "route_backup": "{{platform}}（备用线路）",
+        "route_auto_unavailable": "自动（当前平台不可用）",
         "request_result": "请求：{{requested}} · 解析返回：{{resolved}}",
         "verified_spec": "已验证：{{spec}}",
         "low": "低音质（128K）",
@@ -976,7 +978,8 @@
         "source_none": "当前没有可用的在线音源，请先在插件管理中启用音源。",
         "source_cross_platform": "跨平台",
         "source_current": "当前播放线路",
-        "source_last_check": "上次检测："
+        "source_last_check": "上次检测：",
+        "source_unhealthy": "当前音源接口异常"
     },
     "toplist": {
         "title": "排行榜",

@@ -129,6 +129,11 @@ const QualityPopover = memo(function QualityPopover() {
         source?.provider === 'plugin' && source.pluginHash === hash;
     const isCandidateUnavailable = (hash: string) =>
         !isCandidatePlaying(hash) && availability[hash]?.state === 'unavailable';
+    const playingPluginHash =
+        canSwitch && source?.provider === 'plugin' ? source.pluginHash : undefined;
+    const playingCandidate = playingPluginHash
+        ? sourceCandidates.find((candidate) => candidate.hash === playingPluginHash)
+        : undefined;
     const currentPluginHash =
         canSwitch && currentPlatform != null
             ? pluginManager.getPluginByPlatform(currentPlatform)?.hash
@@ -139,9 +144,26 @@ const QualityPopover = memo(function QualityPopover() {
     const currentPlatformUnavailable = currentCandidate
         ? isCandidateUnavailable(currentCandidate.hash)
         : false;
-    // 默认选中当前平台；当前平台不可用时回退「自动（按音源顺序）」。
+    // 默认选中实际正在出声的插件（自动换源后可能是跨平台音源）；尚未起播或实际线路不是候选插件时，
+    // 才回退到原曲平台插件 / 自动，避免继续选中已经失效的原平台。
     const defaultSourceSelection =
-        currentCandidate && !currentPlatformUnavailable ? currentCandidate.hash : null;
+        playingCandidate != null
+            ? playingCandidate.hash
+            : source != null
+              ? null
+              : currentCandidate && !currentPlatformUnavailable
+                ? currentCandidate.hash
+                : null;
+
+    // 自动换源/回滚切换了实际插件后，清除已过期的手动来源标记，让选中态跟随真实线路。
+    useEffect(() => {
+        setChosenSource((value) => {
+            if (typeof value !== 'string' || !playingPluginHash || value === playingPluginHash) {
+                return value;
+            }
+            return undefined;
+        });
+    }, [playingPluginHash]);
     const selectedSourceHash: string | null =
         chosenSource === undefined
             ? defaultSourceSelection

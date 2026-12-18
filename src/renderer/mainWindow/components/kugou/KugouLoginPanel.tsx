@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { QrCode, Smartphone, RefreshCw, Phone, ShieldCheck } from 'lucide-react';
+import { QrCode, Smartphone, RefreshCw, Phone, ShieldCheck, LogIn } from 'lucide-react';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { createQrSvg, type IKugouQrSvg } from '@infra/kugouAccount/common/qrcode';
 import { KugouAccountSelectionError } from '@infra/kugouAccount/common/types';
 import kugouConcept from '@infra/kugouAccount/renderer';
+import './KugouLoginPanel.scss';
 
 interface IKugouLoginPanelProps {
     onSuccess?: () => void;
@@ -19,6 +20,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanelProps) {
     const { t } = useTranslation();
+    const fieldId = useId();
     const [method, setMethod] = useState<'qr' | 'sms'>('qr');
 
     const [qr, setQr] = useState<(IKugouQrSvg & { key: string; url: string }) | null>(null);
@@ -247,52 +249,44 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
                 </div>
             ) : (
                 <div className="c-kugou-login__sms">
-                    <label className="c-kugou-login__field">
-                        <span className="c-kugou-login__label">{t('kugou.sms_mobile_label')}</span>
-                        <div className="c-kugou-login__input-row">
-                            <div className="c-kugou-login__input-shell">
-                                <Phone
-                                    size={16}
-                                    className="c-kugou-login__input-icon"
-                                    aria-hidden="true"
-                                />
-                                <input
-                                    className="c-kugou-login__input"
-                                    value={mobile}
-                                    inputMode="tel"
-                                    maxLength={11}
-                                    autoComplete="tel"
-                                    placeholder={t('kugou.sms_mobile_placeholder')}
-                                    onChange={(event) => {
-                                        setMobile(event.target.value.replace(/\D+/g, ''));
-                                        setChoices([]);
-                                    }}
-                                />
-                            </div>
-                            <div className="c-kugou-login__send">
-                                <Button
-                                    variant="secondary"
-                                    size="md"
-                                    loading={sending}
-                                    disabled={countdown > 0}
-                                    onClick={() => void handleSendCode()}
-                                >
-                                    {countdown > 0
-                                        ? t('kugou.sms_resend_countdown', { count: countdown })
-                                        : t('kugou.sms_send_code')}
-                                </Button>
-                            </div>
+                    <div className="c-kugou-login__field">
+                        <label className="c-kugou-login__label" htmlFor={`${fieldId}-mobile`}>
+                            {t('kugou.sms_mobile_label')}
+                        </label>
+                        <div className="c-kugou-login__input-shell">
+                            <Phone
+                                size={16}
+                                className="c-kugou-login__input-icon"
+                                aria-hidden="true"
+                            />
+                            <span className="c-kugou-login__prefix">+86</span>
+                            <input
+                                id={`${fieldId}-mobile`}
+                                className="c-kugou-login__input"
+                                value={mobile}
+                                inputMode="tel"
+                                maxLength={11}
+                                autoComplete="tel"
+                                placeholder={t('kugou.sms_mobile_placeholder')}
+                                onChange={(event) => {
+                                    setMobile(event.target.value.replace(/\D+/g, ''));
+                                    setChoices([]);
+                                }}
+                            />
                         </div>
-                    </label>
-                    <label className="c-kugou-login__field">
-                        <span className="c-kugou-login__label">{t('kugou.sms_code_label')}</span>
+                    </div>
+                    <div className="c-kugou-login__field">
+                        <label className="c-kugou-login__label" htmlFor={`${fieldId}-code`}>
+                            {t('kugou.sms_code_label')}
+                        </label>
                         <div className="c-kugou-login__input-shell c-kugou-login__input-shell--code">
                             <ShieldCheck
-                                size={18}
+                                size={17}
                                 className="c-kugou-login__input-icon"
                                 aria-hidden="true"
                             />
                             <input
+                                id={`${fieldId}-code`}
                                 className="c-kugou-login__input c-kugou-login__input--code"
                                 value={code}
                                 inputMode="numeric"
@@ -304,8 +298,21 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
                                     setChoices([]);
                                 }}
                             />
+                            <div className="c-kugou-login__send">
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    loading={sending}
+                                    disabled={countdown > 0}
+                                    onClick={() => void handleSendCode()}
+                                >
+                                    {countdown > 0
+                                        ? t('kugou.sms_resend_countdown', { count: countdown })
+                                        : t('kugou.sms_send_code')}
+                                </Button>
+                            </div>
                         </div>
-                    </label>
+                    </div>
                     {smsStatus && <p className="c-kugou-login__hint">{smsStatus}</p>}
                     {smsError && <p className="c-kugou-login__error">{smsError}</p>}
                     {choices.length > 0 ? (
@@ -324,14 +331,17 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
                             ))}
                         </div>
                     ) : (
-                        <Button
-                            variant="primary"
-                            size="md"
-                            loading={loggingIn}
-                            onClick={() => void submitSmsLogin()}
-                        >
-                            {t('kugou.login_submit')}
-                        </Button>
+                        <div className="c-kugou-login__submit">
+                            <Button
+                                variant="primary"
+                                size="md"
+                                icon={<LogIn size={16} />}
+                                loading={loggingIn}
+                                onClick={() => void submitSmsLogin()}
+                            >
+                                {t('kugou.login_submit')}
+                            </Button>
+                        </div>
                     )}
                     <p className="c-kugou-login__note">{t('kugou.sms_note')}</p>
                 </div>

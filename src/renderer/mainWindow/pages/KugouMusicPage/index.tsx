@@ -1014,19 +1014,27 @@ export default function KugouMusicPage() {
                 </div>
             )}
 
-            <div className="c-kugou-music__toolbar-row">
-                <div className="c-kugou-music__tabs">
-                    <TabBar items={tabItems} activeKey={activeTab} onChange={handleTabChange} />
-                </div>
-            </div>
+            {loggedIn && (
+                <>
+                    <div className="c-kugou-music__toolbar-row">
+                        <div className="c-kugou-music__tabs">
+                            <TabBar
+                                items={tabItems}
+                                activeKey={activeTab}
+                                onChange={handleTabChange}
+                            />
+                        </div>
+                    </div>
 
-            {collection
-                ? renderCollection(collection)
-                : activeTab === 'recommend'
-                  ? renderRecommend()
-                  : activeTab === 'browse'
-                    ? renderBrowse()
-                    : renderAccount()}
+                    {collection
+                        ? renderCollection(collection)
+                        : activeTab === 'recommend'
+                          ? renderRecommend()
+                          : activeTab === 'browse'
+                            ? renderBrowse()
+                            : renderAccount()}
+                </>
+            )}
         </div>
     );
 }

@@ -38,7 +38,7 @@ function loadSync() {
     return loadSource(path, {}, new Map());
 }
 
-function createStoreHarness(t, { server = {}, radio = [] } = {}) {
+function createStoreHarness(t, { server = {}, radio = [], radioStorage = {} } = {}) {
     const sync = loadSync();
     const serverFiles = { ...server };
     let localRadio = radio.map((item) => ({ ...item }));
@@ -71,11 +71,16 @@ function createStoreHarness(t, { server = {}, radio = [] } = {}) {
     });
     const stubs = {
         '@infra/backup/renderer/companionData': {
-            readLocalRadioSection: async () => ({
-                entries: sync.parseRadioItems(localRadio, (id) => id.startsWith('qtfm:')).entries,
-                passthrough: [],
-            }),
+            readLocalRadioSection: async () => {
+                if (radioStorage.readError) throw radioStorage.readError;
+                return {
+                    entries: sync.parseRadioItems(localRadio, (id) => id.startsWith('qtfm:'))
+                        .entries,
+                    passthrough: [],
+                };
+            },
             applyRadioEntries: async (entries) => {
+                if (radioStorage.writeError) throw radioStorage.writeError;
                 localRadio = entries.map((entry) => ({ ...entry.value }));
             },
             readLocalLxSection: async () => ({ entries: localLx, passthrough: [] }),
@@ -117,6 +122,7 @@ function createStoreHarness(t, { server = {}, radio = [] } = {}) {
         sync,
         backupStore,
         serverFiles,
+        storage,
         getRadio: () => localRadio,
     };
 }
@@ -150,6 +156,50 @@ test('只同步所选分区，写入独立文件并保留移动端的在线歌�
     const noop = await harness.backupStore.syncWebDAV();
     assert.equal(noop.success, true);
     assert.equal(noop.direction, 'noop');
+});
+
+test('收藏读取失败时不推送删除，也不推进同步基线', async (t) => {
+    const radioStorage = {};
+    const harness = createStoreHarness(t, {
+        radio: [{ id: 'qtfm:1', name: '一台', country: 'CN' }],
+        radioStorage,
+    });
+    assert.equal((await harness.backupStore.syncWebDAV()).success, true);
+    const baseline = [...harness.storage.entries()];
+    const remoteBefore = harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'];
+    radioStorage.readError = new Error('收藏读取失败');
+
+    assert.equal((await harness.backupStore.syncWebDAV()).success, false);
+    assert.deepEqual([...harness.storage.entries()], baseline);
+    assert.equal(harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'], remoteBefore);
+});
+
+test('收藏落盘失败保留旧基线，重试会拉取远端新增而不会将其误删', async (t) => {
+    const radioStorage = {};
+    const harness = createStoreHarness(t, {
+        radio: [{ id: 'qtfm:1', name: '一台', country: 'CN' }],
+        radioStorage,
+    });
+    assert.equal((await harness.backupStore.syncWebDAV()).success, true);
+    const baseline = [...harness.storage.entries()];
+    const remote = JSON.parse(harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json']);
+    remote.sections.domesticRadio.items.push({ id: 'qtfm:2', name: '二台', country: 'CN' });
+    harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'] = JSON.stringify(remote);
+    radioStorage.writeError = new Error('收藏写入失败');
+
+    assert.equal((await harness.backupStore.syncWebDAV()).success, false);
+    assert.deepEqual([...harness.storage.entries()], baseline);
+    assert.equal(harness.getRadio().length, 1);
+    radioStorage.writeError = null;
+    const retried = await harness.backupStore.syncWebDAV();
+    assert.equal(retried.success, true);
+    assert.equal(retried.direction, 'pull');
+    assert.equal(harness.getRadio().length, 2);
+    assert.deepEqual(
+        JSON.parse(harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json']).sections
+            .domesticRadio.items,
+        remote.sections.domesticRadio.items,
+    );
 });
 
 test('删除经基线传播，删除与修改冲突保留仍存在的一端', async (t) => {

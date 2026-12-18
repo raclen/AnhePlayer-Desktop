@@ -111,7 +111,8 @@ export function toggleRadioFavorite(
 
 /** 供 WebDAV 同步读取当前收藏快照，不包含直播地址。 */
 export async function getRadioFavoritesSnapshot(platform: RadioPlatform): Promise<IRadioStation[]> {
-    await loadRadioFavorites(platform);
+    // 同步读取不能把加载失败降级成空列表，否则会被误判为清空收藏。
+    await favorites[platform].load();
     return store.get(favorites[platform].listAtom);
 }
 
@@ -120,9 +121,8 @@ export function replaceRadioFavorites(
     platform: RadioPlatform,
     stations: IRadioStation[],
 ): Promise<void> {
-    return favorites[platform]
-        .update(() => snapshotRadioStationList(stations, platform))
-        .catch(reportStorageFailure);
+    // 同步写入失败必须抛给调用方，不能推进成功基线；界面点击仍由原入口提示。
+    return favorites[platform].update(() => snapshotRadioStationList(stations, platform));
 }
 
 export function removeRadioFavorite(

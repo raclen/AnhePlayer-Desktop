@@ -1718,6 +1718,14 @@ class TrackPlayer {
             LogLevel.Warn,
         );
         if (skip) {
+            showToast(
+                i18n.t(
+                    timedOut
+                        ? 'playback.start_timeout_skip_next'
+                        : 'playback.source_unavailable_skip_next',
+                ),
+                { type: 'warn' },
+            );
             void this.skipToNext();
         } else {
             showToast(i18n.t(timedOut ? 'playback.start_timeout' : 'playback.source_unavailable'), {
@@ -1735,8 +1743,9 @@ class TrackPlayer {
         const original = pluginManager.getPluginByPlatform(music.platform);
         const sameCatalog = (plugin: IPlugin.IPluginDelegate) =>
             canReuseMusicId(music.platform, plugin, original);
+        // 只尝试用户已启用的插件，避免被禁用的失效脚本拖慢自动换源。
         const candidates = pluginManager
-            .getSortedSupportedPlugin('getMediaSource', false)
+            .getSortedSupportedPlugin('getMediaSource')
             .filter(
                 (plugin) =>
                     plugin.platform !== LOCAL_PLUGIN_NAME &&

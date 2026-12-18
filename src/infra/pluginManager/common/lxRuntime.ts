@@ -40,6 +40,7 @@ const ISSUE_CODES = [
     'empty-response',
     'no-url',
     'unsupported-quality',
+    'circuit-open',
 ] as const;
 const CONTENT_KINDS = ['html', 'json', 'text', 'binary', 'empty'] as const;
 

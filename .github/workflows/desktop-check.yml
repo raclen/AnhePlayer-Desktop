@@ -89,7 +89,7 @@ jobs:
                   scripts/hls-radio-titles.test.cjs scripts/qingting-programs.test.cjs
                   scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs
                   scripts/plugin-manager-rollback.test.cjs scripts/radio-sources.test.cjs
-                  scripts/plugin-update-alerts.test.cjs
+                  scripts/plugin-update-alerts.test.cjs scripts/plugin-circuit-breaker.test.cjs
                   scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
                   scripts/backup-restore.test.cjs scripts/local-music-scan.test.cjs
                   scripts/companion-sync.test.cjs scripts/companion-store.test.cjs

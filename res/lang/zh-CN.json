@@ -314,7 +314,9 @@
         "view_style_lyric_stage": "歌词舞台",
         "play_all": "播放全部",
         "start_timeout": "音源加载超时，已停止播放，请重试或更换音源",
+        "start_timeout_skip_next": "音源加载超时，已自动切换到下一首",
         "source_unavailable": "这首歌暂时无法播放，请重试或更换音源",
+        "source_unavailable_skip_next": "这首歌暂时无法播放，已自动切换到下一首",
         "network_retry_failed": "播放连接仍未恢复，已停止重试，请检查网络或音源后继续播放",
         "autoplay_blocked": "自动播放被拦截，请手动点击播放",
         "source_same_catalog_toast": "已切换到同平台的备用音源，继续播放",
@@ -546,6 +548,7 @@
         "source_check_invalid_response": "音源返回无效响应",
         "source_check_not_audio": "播放地址未返回有效音频响应",
         "source_check_script_error": "音源脚本运行失败",
+        "source_check_circuit_open": "音源连续失败，已暂时停用",
         "source_check_failed": "音源检测失败",
         "source_check_summary": "检测完成：{{available}} 个可用，{{unavailable}} 个不可用，{{unsupported}} 个无法检测"
     },

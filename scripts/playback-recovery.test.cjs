@@ -939,7 +939,14 @@ function trackPlayer({
         '@infra/pluginManager/renderer': {
             getPluginByPlatform: () => (sourceSelection ? sourceSelection.preferred : original),
             getPluginByHash: (hash) => [original, backup].find((p) => p.hash === hash),
-            getSortedSupportedPlugin: () => sourceSelection?.enabled ?? [original, backup],
+            getSortedSupportedPlugin: (_method, enabledOnly = true) => {
+                if (sourceSelection) {
+                    if (!enabledOnly)
+                        return sourceSelection.all ?? sourceSelection.enabled ?? [original, backup];
+                    return sourceSelection.enabled ?? [original, backup];
+                }
+                return [original, backup];
+            },
             getPluginMeta: () => ({}),
             getPlugins: () => [original, backup],
             getActiveSourceHash: () => activeSourceHash,
@@ -1592,7 +1599,49 @@ test('所有来源都不能播时换源后跳过，连续三首失败停止；�
             trace.some(([event, hash]) => event === 'resolve' && hash === 'backup'),
             true,
         );
+        assert.ok(
+            trace.some(
+                ([event, key]) =>
+                    event === 'toast' && key === 'playback.source_unavailable_skip_next',
+            ),
+        );
     }
+});
+
+test('自动换源只尝试已启用插件，被禁用的备源不进入候选', async () => {
+    const primary = {
+        hash: 'primary',
+        sourceHash: 'source-a',
+        platform: 'tx',
+        supportedMethod: ['getMediaSource'],
+    };
+    const { player, clock, trace } = trackPlayer({
+        sourceSelection: { preferred: primary, enabled: [primary] },
+        provider: async ({ hash }) =>
+            hash === 'backup' ? { url: 'https://fixture.invalid/backup', quality: 'high' } : null,
+    });
+    await player.playIndex(0);
+    await clock.advance(15_000);
+    assert.equal(
+        trace.some(([event, hash]) => event === 'resolve' && hash === 'backup'),
+        false,
+    );
+    assert.equal(
+        trace.some(([event]) => event === 'search'),
+        false,
+    );
+});
+
+test('加载超时自动跳过下一首时提示超时，而不是无法播放', async () => {
+    const { player, clock, trace } = trackPlayer({
+        provider: async (_params, clock) => clock.after(30_000, null),
+    });
+    const started = player.playIndex(0);
+    await clock.advance(20_000);
+    await started;
+    const toastKeys = trace.filter(([event]) => event === 'toast').map(([, key]) => key);
+    assert.ok(toastKeys.includes('playback.start_timeout_skip_next'));
+    assert.equal(toastKeys.includes('playback.source_unavailable_skip_next'), false);
 });
 
 test('队列只有一首且所有来源失败时停止，不重复跳到自己', async () => {

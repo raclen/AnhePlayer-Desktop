@@ -115,6 +115,10 @@ interface _IAppConfig {
     'download.concurrency': number;
     /** 下载文件名格式 */
     'download.filenameFormat': 'title-artist' | 'artist-title';
+    /** 酷狗概念版上次下载选择的洛雪音源 hash */
+    'kugou.lxDownloadSourceHash': string;
+    /** 酷狗概念版上次下载选择的音质 */
+    'kugou.lxDownloadQuality': IMusic.IQualityKey | '';
 
     /** 是否自动升级插件 */
     'plugin.autoUpdatePlugin': boolean;

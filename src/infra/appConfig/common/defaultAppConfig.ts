@@ -30,6 +30,8 @@ const defaultAppConfig: IAppConfig = {
     'download.defaultQuality': 'standard',
     'download.whenQualityMissing': 'lower',
     'download.filenameFormat': 'title-artist',
+    'kugou.lxDownloadSourceHash': '',
+    'kugou.lxDownloadQuality': '',
     'lyric.enableDesktopLyric': false,
     'lyric.enableEffects': false,
     'lyric.alwaysOnTop': true,

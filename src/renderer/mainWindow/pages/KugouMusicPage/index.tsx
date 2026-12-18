@@ -14,17 +14,13 @@ import {
     User,
 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
-import kugouConcept, {
-    downloadConceptSongWithLx,
-    useKugouAccountState,
-} from '@infra/kugouAccount/renderer';
+import kugouConcept, { useKugouAccountState } from '@infra/kugouAccount/renderer';
 import {
     KUGOU_CONCEPT_SOURCE,
     type IKugouAccountPlaylist,
     type IKugouCollection,
     type KugouCollectionType,
 } from '@infra/kugouAccount/common/types';
-import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { TabBar, type TabItem } from '../../components/ui/TabBar';
 import { SongToolbar } from '../../components/ui/SongToolbar';
@@ -39,6 +35,7 @@ import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuMana
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { showToast } from '../../components/ui/Toast';
 import { KugouLoginPanel } from '../../components/kugou/KugouLoginPanel';
+import { errorMessage, showKugouApiError } from '../../components/kugou/errorFeedback';
 import './index.scss';
 
 type KugouTab = 'recommend' | 'browse' | 'account';
@@ -62,12 +59,6 @@ interface CollectionView {
     status: RequestStatus;
     loadMoreStatus: RequestStatus;
     playAllLoading?: boolean;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-    if (error instanceof Error && error.message) return error.message;
-    if (typeof error === 'string' && error) return error;
-    return fallback;
 }
 
 function toCollectionGrid(item: IKugouCollection): GridItem {
@@ -111,7 +102,6 @@ export default function KugouMusicPage() {
     const [accountListTotal, setAccountListTotal] = useState<number | null>(null);
 
     const [collection, setCollection] = useState<CollectionView | null>(null);
-    const [defaultQuality] = useConfigValue('download.defaultQuality');
 
     const seqRef = useRef({
         daily: 0,
@@ -119,8 +109,18 @@ export default function KugouMusicPage() {
         account: 0,
         collection: 0,
     });
+    const lastClaimErrorRef = useRef('');
     const accountRawCountRef = useRef(0);
     const accountDetailRawRef = useRef({ key: '', rawCount: 0 });
+
+    useEffect(() => {
+        if (account.claimStatus !== 'ERROR') return;
+        const detail = account.claimMessage || t('kugou.claim_failed');
+        const key = `${account.lastClaimCheck ?? ''}:${detail}`;
+        if (lastClaimErrorRef.current === key) return;
+        lastClaimErrorRef.current = key;
+        showKugouApiError(detail, t('kugou.claim_failed'));
+    }, [account.claimStatus, account.claimMessage, account.lastClaimCheck, t]);
 
     // 账号变化时丢弃旧账号列表、详情与每日推荐。
     useEffect(() => {
@@ -152,7 +152,7 @@ export default function KugouMusicPage() {
             } catch (error) {
                 if (seq !== seqRef.current.daily) return;
                 setDailyStatus(RequestStatus.Error);
-                showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+                showKugouApiError(error, t('kugou.load_failed'));
             }
         },
         [dailyStatus, t],
@@ -194,7 +194,7 @@ export default function KugouMusicPage() {
                 if (seq !== seqRef.current.browse) return;
                 if (append) setBrowseLoadMore(RequestStatus.Error);
                 else setBrowseStatus(RequestStatus.Error);
-                showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+                showKugouApiError(error, t('kugou.load_failed'));
             }
         },
         [t],
@@ -231,7 +231,7 @@ export default function KugouMusicPage() {
                 if (seq !== seqRef.current.account) return;
                 if (append) setAccountLoadMore(RequestStatus.Error);
                 else setAccountStatus(RequestStatus.Error);
-                showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+                showKugouApiError(error, t('kugou.load_failed'));
             }
         },
         [scope, t],
@@ -289,7 +289,7 @@ export default function KugouMusicPage() {
                         ? { ...previous, status: RequestStatus.Error }
                         : { ...previous, loadMoreStatus: RequestStatus.Error };
                 });
-                showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+                showKugouApiError(error, t('kugou.load_failed'));
             }
         },
         [t],
@@ -350,7 +350,7 @@ export default function KugouMusicPage() {
                         ? { ...previous, status: RequestStatus.Error }
                         : { ...previous, loadMoreStatus: RequestStatus.Error };
                 });
-                showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+                showKugouApiError(error, t('kugou.load_failed'));
             }
         },
         [scope, t],
@@ -428,7 +428,7 @@ export default function KugouMusicPage() {
                 void loadDaily(true);
             }
         } catch (error) {
-            showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+            showKugouApiError(error, t('kugou.load_failed'));
         } finally {
             setRefreshing(false);
         }
@@ -490,7 +490,12 @@ export default function KugouMusicPage() {
             if (all.length === 0) throw new Error(t('kugou.empty_songs'));
             trackPlayer.playMusicWithReplaceQueue(all);
         } catch (error) {
-            showToast(errorMessage(error, t('kugou.play_all_failed')), { type: 'warn' });
+            const message = errorMessage(error, t('kugou.play_all_failed'));
+            if (message === t('kugou.empty_songs') || message === t('kugou.login_required')) {
+                showToast(message, { type: 'warn' });
+            } else {
+                showKugouApiError(error, t('kugou.play_all_failed'));
+            }
         } finally {
             setCollection((previous) =>
                 previous?.key === target.key ? { ...previous, playAllLoading: false } : previous,
@@ -514,15 +519,9 @@ export default function KugouMusicPage() {
         [],
     );
 
-    const downloadWithLx = useCallback(
-        (item: IMusic.IMusicItemBase) => {
-            void downloadConceptSongWithLx(
-                item as IMusic.IMusicItem,
-                (defaultQuality ?? 'standard') as IMusic.IQualityKey,
-            );
-        },
-        [defaultQuality],
-    );
+    const openDownloadModal = useCallback((item: IMusic.IMusicItemBase) => {
+        showModal('KugouLxDownloadModal', { songs: [item as IMusic.IMusicItem] });
+    }, []);
 
     const tabItems: TabItem[] = useMemo(
         () => [
@@ -545,19 +544,19 @@ export default function KugouMusicPage() {
                 <button
                     type="button"
                     className="c-kugou-music__lx-download"
-                    title={t('kugou.lx_download')}
-                    aria-label={t('kugou.lx_download')}
+                    title={t('common.download')}
+                    aria-label={t('common.download')}
                     onClick={(event) => {
                         event.stopPropagation();
-                        downloadWithLx(item);
+                        openDownloadModal(item);
                     }}
                     onDoubleClick={(event) => event.stopPropagation()}
                 >
-                    <Download size={14} />
+                    <Download size={16} />
                 </button>
             </>
         ),
-        [downloadWithLx, t],
+        [openDownloadModal, t],
     );
 
     const renderCollection = (view: CollectionView) => {

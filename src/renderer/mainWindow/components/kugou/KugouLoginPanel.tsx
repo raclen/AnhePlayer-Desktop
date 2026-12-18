@@ -5,17 +5,12 @@ import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { createQrSvg, type IKugouQrSvg } from '@infra/kugouAccount/common/qrcode';
 import { KugouAccountSelectionError } from '@infra/kugouAccount/common/types';
 import kugouConcept from '@infra/kugouAccount/renderer';
+import { errorMessage, showKugouApiError } from './errorFeedback';
 import './KugouLoginPanel.scss';
 
 interface IKugouLoginPanelProps {
     onSuccess?: () => void;
     compact?: boolean;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-    if (error instanceof Error && error.message) return error.message;
-    if (typeof error === 'string' && error) return error;
-    return fallback;
 }
 
 export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanelProps) {
@@ -56,6 +51,7 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
             setQr(null);
             setQrError(errorMessage(error, t('kugou.login_failed')));
             setQrStatus('');
+            showKugouApiError(error, t('kugou.login_failed'));
         } finally {
             if (requestId === qrRequestRef.current) setQrLoading(false);
         }
@@ -94,6 +90,7 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
             } catch (error) {
                 if (cancelled) return;
                 setQrError(errorMessage(error, t('kugou.login_failed')));
+                showKugouApiError(error, t('kugou.login_failed'));
                 return;
             }
             if (!cancelled) timer = setTimeout(() => void poll(), 2000);
@@ -129,6 +126,7 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
             setSmsStatus(t('kugou.sms_code_sent'));
         } catch (error) {
             setSmsError(errorMessage(error, t('kugou.login_failed')));
+            showKugouApiError(error, t('kugou.login_failed'));
         } finally {
             setSending(false);
         }
@@ -155,6 +153,7 @@ export function KugouLoginPanel({ onSuccess, compact = false }: IKugouLoginPanel
                     setSmsStatus(t('kugou.sms_select_account'));
                 } else {
                     setSmsError(errorMessage(error, t('kugou.login_failed')));
+                    showKugouApiError(error, t('kugou.login_failed'));
                 }
             } finally {
                 setLoggingIn(false);

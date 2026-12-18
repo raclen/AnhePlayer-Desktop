@@ -8,15 +8,13 @@ import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { KugouLoginPanel } from '@renderer/mainWindow/components/kugou/KugouLoginPanel';
+import {
+    errorMessage,
+    showKugouApiError,
+} from '@renderer/mainWindow/components/kugou/errorFeedback';
 import kugouConcept, { useKugouAccountState } from '@infra/kugouAccount/renderer';
 import type { KugouPlaybackQuality } from '@infra/kugouAccount/common/types';
 import './KugouAccountSettingsCard.scss';
-
-function errorMessage(error: unknown, fallback: string): string {
-    if (error instanceof Error && error.message) return error.message;
-    if (typeof error === 'string' && error) return error;
-    return fallback;
-}
 
 export function KugouAccountSettingsCard() {
     const { t } = useTranslation();
@@ -54,7 +52,7 @@ export function KugouAccountSettingsCard() {
             await kugouConcept.refreshAccount();
             showToast(t('kugou.account_refreshed'), { type: 'info' });
         } catch (error) {
-            showToast(errorMessage(error, t('kugou.load_failed')), { type: 'warn' });
+            showKugouApiError(error, t('kugou.load_failed'));
         } finally {
             setRefreshing(false);
         }
@@ -73,11 +71,16 @@ export function KugouAccountSettingsCard() {
                 showToast(t('kugou.claim_need_login'), { type: 'warn' });
             } else if (result === 'INELIGIBLE') {
                 showToast(t('kugou.claim_ineligible'), { type: 'warn' });
+            } else if (result === 'ERROR') {
+                showKugouApiError(
+                    kugouConcept.getState().claimMessage || t('kugou.claim_failed'),
+                    t('kugou.claim_failed'),
+                );
             } else {
                 showToast(t('kugou.claim_failed'), { type: 'warn' });
             }
         } catch (error) {
-            showToast(errorMessage(error, t('kugou.claim_failed')), { type: 'warn' });
+            showKugouApiError(error, t('kugou.claim_failed'));
         } finally {
             setClaiming(false);
         }

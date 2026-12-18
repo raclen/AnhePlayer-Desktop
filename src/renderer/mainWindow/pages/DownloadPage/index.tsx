@@ -6,6 +6,8 @@ import systemUtil from '@infra/systemUtil/renderer';
 import downloadManager, { useDownloadTasks } from '@infra/downloadManager/renderer';
 import { TabBar, type TabItem } from '../../components/ui/TabBar';
 import { Button } from '../../components/ui/Button';
+import { showModal } from '../../components/ui/Modal/modalManager';
+import type { IDownloadTask } from '@appTypes/infra/downloadManager';
 import { TaskTable } from './components/TaskTable';
 import { CompletedTab } from './components/CompletedTab';
 import './index.scss';
@@ -68,6 +70,10 @@ export default function DownloadPage() {
         systemUtil.openPath(downloadPath);
     }, []);
 
+    const handleReselectQuality = useCallback((task: IDownloadTask) => {
+        showModal('KugouLxDownloadModal', { task });
+    }, []);
+
     return (
         <div className="p-download">
             {/* ── 页头 ── */}
@@ -106,7 +112,9 @@ export default function DownloadPage() {
 
             {/* ── Tab 内容 ── */}
             <div className="p-download__body">
-                {activeTab === 'queue' && <TaskTable tasks={queueTasks} />}
+                {activeTab === 'queue' && (
+                    <TaskTable tasks={queueTasks} onReselectQuality={handleReselectQuality} />
+                )}
                 {activeTab === 'completed' && <CompletedTab />}
             </div>
         </div>

@@ -4,6 +4,9 @@ import { KUGOU_CONCEPT_ID_PREFIX, KUGOU_CONCEPT_SOURCE } from './types';
 const HASH_PATTERN = /^[a-f0-9]{32}$/;
 const INVALID_SONG = '歌曲缺少一致的酷狗标识，无法使用洛雪下载';
 
+export const KUGOU_CONCEPT_QUALITY_KEYS: IMusic.IQualityKey[] = ['low', 'standard', 'high'];
+export const KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE = '没有当前选择的品质，请重新选择品质后再下载';
+
 function validHash(value: string): string | null {
     const lower = value.toLowerCase();
     return HASH_PATTERN.test(lower) ? lower : null;
@@ -86,4 +89,33 @@ export function lxDownloadId(song: IMusic.IMusicItem): string | null {
     } catch {
         return null;
     }
+}
+
+/** 从洛雪转换后的曲目元数据读取可用品质；仅保留概念版真实三档。 */
+export function lxItemQualityKeys(item: IMusic.IMusicItem): IMusic.IQualityKey[] {
+    const types = ((item as any).types ?? (item as any)._types ?? []) as Array<{
+        type?: string;
+    }>;
+    const available = new Set(
+        Array.isArray(types) ? types.map((entry) => String(entry?.type ?? '').toLowerCase()) : [],
+    );
+    const keys: IMusic.IQualityKey[] = [];
+    if (available.has('128k')) keys.push('low');
+    if (available.has('320k')) keys.push('standard');
+    if (available.has('flac')) keys.push('high');
+    return keys;
+}
+
+/** 原始概念版歌曲或转换后的 kg 曲目均可查询可用品质。 */
+export function lxDownloadQualityKeys(song: IMusic.IMusicItem): IMusic.IQualityKey[] {
+    const item = song.platform === KUGOU_CONCEPT_SOURCE ? lxDownloadMusic(song) : song;
+    return lxItemQualityKeys(item);
+}
+
+export function isKugouConceptQualityAvailable(
+    item: IMusic.IMusicItem,
+    quality: IMusic.IQualityKey,
+): boolean {
+    if (!KUGOU_CONCEPT_QUALITY_KEYS.includes(quality)) return false;
+    return lxItemQualityKeys(item).includes(quality);
 }

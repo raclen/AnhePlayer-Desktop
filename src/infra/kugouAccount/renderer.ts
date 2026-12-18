@@ -1,11 +1,5 @@
 import { useSyncExternalStore } from 'react';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
-import pluginManager from '@infra/pluginManager/renderer';
-import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
-import downloadManager from '@infra/downloadManager/renderer';
-import { showToast } from '@renderer/mainWindow/components/ui/Toast';
-import i18n from '@infra/i18n/renderer';
-import { lxDownloadMusic } from './common/lxDownload';
 import { KugouConceptService } from './common/service';
 import type {
     IKugouAccountState,
@@ -108,32 +102,7 @@ export function useKugouAccountState(): IKugouAccountState {
     );
 }
 
-export async function downloadConceptSongWithLx(
-    song: IMusic.IMusicItem,
-    quality?: IMusic.IQualityKey,
-): Promise<boolean> {
-    try {
-        const plugin = pluginManager
-            .getSortedSupportedPlugin('getMediaSource')
-            .find((item) => matchesPluginPlatform(item, 'kg'));
-        if (!plugin) {
-            showToast(i18n.t('kugou.lx_download_plugin_missing'), { type: 'warn' });
-            return false;
-        }
-        const musicItem = lxDownloadMusic(song);
-        await downloadManager.addTask({
-            musicItem,
-            quality: quality ?? 'standard',
-        });
-        showToast(i18n.t('kugou.lx_download_added'), { type: 'info' });
-        return true;
-    } catch (error) {
-        showToast((error as Error)?.message || i18n.t('kugou.lx_download_failed'), {
-            type: 'warn',
-        });
-        return false;
-    }
-}
+export { downloadConceptSongWithLx, downloadConceptSongsWithLx } from './lxDownloader';
 
 export async function setKugouPlaybackQuality(quality: KugouPlaybackQuality): Promise<void> {
     await kugouConcept.setPlaybackQuality(quality);

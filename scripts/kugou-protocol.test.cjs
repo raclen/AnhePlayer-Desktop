@@ -851,9 +851,20 @@ test('洛雪下载仅重新构造白名单字段并拒绝不一致标识', () =>
         ['128k', '320k'],
     );
     assert.deepEqual(Object.keys(target.meta._qualitys), ['128k', '320k']);
+    assert.deepEqual(lxDownload.lxDownloadQualityKeys(song), ['low', 'standard']);
+    assert.equal(lxDownload.isKugouConceptQualityAvailable(target, 'low'), true);
+    assert.equal(lxDownload.isKugouConceptQualityAvailable(target, 'standard'), true);
+    assert.equal(lxDownload.isKugouConceptQualityAvailable(target, 'high'), false);
+    assert.equal(lxDownload.isKugouConceptQualityAvailable(target, 'super'), false);
+    assert.equal(
+        lxDownload.KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE,
+        '没有当前选择的品质，请重新选择品质后再下载',
+    );
     assert.equal(target.raw.hash_320, HASH_320);
     assert.equal(target.raw.album_audio_id, '9007199254740995');
     assert.equal(lxDownload.lxDownloadId(song), `kg_${HASH}`);
+    assert.equal('_kugou' in target, false);
+    assert.equal('sourceData' in target, false);
     for (const secret of [
         'private-token',
         'private-user',

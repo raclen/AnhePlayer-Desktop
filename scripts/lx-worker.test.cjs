@@ -829,6 +829,32 @@ test('取流区分不可重试的错误和可重试的服务故障，并限制�
     assert.deepEqual(attempts, ['standard']);
     assert.equal(details.at(-1).code, 'timeout');
     assert.equal(details.at(-1).attempts, 1);
+
+    attempts.length = 0;
+    const recovered = await getMediaSourceAdapter(
+        { ...params, lxQualities: ['320k'] },
+        async ({ args }) => {
+            attempts.push(args[1]);
+            if (attempts.length === 1) throw new LxRuntimeError({ code: 'request-limit' });
+            return { url: 'https://fixture.invalid/recovered.mp3' };
+        },
+    );
+    assert.deepEqual(attempts, ['standard', 'standard']);
+    assert.equal(recovered.url, 'https://fixture.invalid/recovered.mp3');
+
+    attempts.length = 0;
+    const rateLimitRecovered = await getMediaSourceAdapter(
+        { ...params, lxQualities: ['320k'] },
+        async ({ args }) => {
+            attempts.push(args[1]);
+            if (attempts.length === 1) {
+                throw new LxRuntimeError({ code: 'http-status', status: 429 });
+            }
+            return { url: 'https://fixture.invalid/429-recovered.mp3' };
+        },
+    );
+    assert.deepEqual(attempts, ['standard', 'standard']);
+    assert.equal(rateLimitRecovered.url, 'https://fixture.invalid/429-recovered.mp3');
 });
 
 test('取消调用时取消对应 HTTP，不消费迟到的响应，也不影响并发调用', async () => {

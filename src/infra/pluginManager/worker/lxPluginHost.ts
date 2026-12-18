@@ -5,6 +5,7 @@ import {
     describeLxFailure,
     LX_HTTP_MAX_MS,
     LX_HTTP_TIMEOUT_MS,
+    LX_MAX_CONCURRENT_REQUESTS,
     LX_MEDIA_ATTEMPT_MS,
     LxRuntimeError,
     normalizeLxMethod,
@@ -207,7 +208,7 @@ export class LxPluginHost {
             sendFailure({ code: 'invalid-request' });
             return;
         }
-        if (this.requests.size >= 32) {
+        if (this.requests.size >= LX_MAX_CONCURRENT_REQUESTS) {
             sendFailure({ code: 'request-limit' });
             return;
         }

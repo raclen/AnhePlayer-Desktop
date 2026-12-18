@@ -145,12 +145,12 @@ const QueueItemRow = React.memo(function QueueItemRow({
             <div className="l-queue-drawer__item-actions">
                 <FavoriteButton
                     musicItem={item}
-                    size="md"
+                    size="sm"
                     className="l-queue-drawer__item-action"
                 />
                 <DownloadButton
                     musicItem={item}
-                    size="md"
+                    size="sm"
                     className="l-queue-drawer__item-action"
                 />
                 <button

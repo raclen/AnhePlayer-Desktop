@@ -36,7 +36,7 @@
     }
 
     &--status {
-        width: 132px;
+        width: 160px;
     }
 
     &--actions {
@@ -108,6 +108,10 @@
     }
 
     &--error {
+        display: block;
         color: var(--color-status-danger-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }

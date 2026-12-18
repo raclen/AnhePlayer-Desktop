@@ -35,6 +35,7 @@ interface IMod {
     removeTask(taskId: string): Promise<void>;
     removeDownload(platform: string, musicId: string, deleteFile?: boolean): Promise<void>;
     retryTask(taskId: string): Promise<void>;
+    retryAllFailed(): Promise<void>;
     pauseAll(): Promise<void>;
     resumeAll(): Promise<void>;
     getTasks(page: number, pageSize: number): Promise<{ data: IDownloadTask[]; total: number }>;
@@ -68,6 +69,7 @@ class DownloadManagerRenderer {
     /** 删除已完成的下载（本地文件 + 歌单 + mediaMeta） */
     removeDownload = mod.removeDownload.bind(mod);
     retryTask = mod.retryTask.bind(mod);
+    retryAllFailed = mod.retryAllFailed.bind(mod);
     pauseAll = mod.pauseAll.bind(mod);
     resumeAll = mod.resumeAll.bind(mod);
 

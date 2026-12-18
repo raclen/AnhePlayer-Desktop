@@ -36,6 +36,7 @@ import { LxPluginHost, type LxWorkerDiagnostic } from '@infra/pluginManager/work
 import {
     boundedTimeout,
     describeLxFailure,
+    LX_DOWNLOAD_BUDGET_MS,
     LX_MEDIA_BUDGET_MS,
     LxRuntimeError,
     throwIfLxCancelled,
@@ -1369,7 +1370,7 @@ class TauriPluginManagerService {
 
         const deadline =
             performance.now() +
-            boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_MEDIA_BUDGET_MS);
+            boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_DOWNLOAD_BUDGET_MS);
         let resolvedHash = params.exactSource
             ? params.hash
             : this.resolveSourceRedirectHash(params.hash);

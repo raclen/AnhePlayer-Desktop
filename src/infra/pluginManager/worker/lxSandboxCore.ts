@@ -21,6 +21,7 @@ import {
     httpResponseKind,
     LX_HTTP_MAX_MS,
     LX_HTTP_TIMEOUT_MS,
+    LX_MAX_CONCURRENT_REQUESTS,
     LxRuntimeError,
     normalizeLxMethod,
     readLxFailure,
@@ -122,7 +123,8 @@ function startHostHttp(
             ? Math.min(LX_HTTP_MAX_MS, Math.floor(call.deadline - performance.now()))
             : LX_HTTP_MAX_MS;
         if (remaining <= 0) throw new LxRuntimeError({ code: 'timeout' });
-        if (pendingHostRequests.size >= 32) throw new LxRuntimeError({ code: 'request-limit' });
+        if (pendingHostRequests.size >= LX_MAX_CONCURRENT_REQUESTS)
+            throw new LxRuntimeError({ code: 'request-limit' });
         const timeout = boundedTimeout(
             options.timeout,
             Math.min(remaining, LX_HTTP_TIMEOUT_MS),

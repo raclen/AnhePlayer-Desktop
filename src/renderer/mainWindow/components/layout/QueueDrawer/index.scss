@@ -389,6 +389,12 @@
         color var(--duration-fast) var(--ease-standard),
         opacity var(--duration-fast) var(--ease-standard);
 
+    // 保留 24px 点击热区，将图标本身收紧为 14px，与同排 12px 移除按钮协调。
+    > svg {
+        width: var(--icon-xs);
+        height: var(--icon-xs);
+    }
+
     &:hover:not(:disabled) {
         color: var(--color-text-primary);
     }

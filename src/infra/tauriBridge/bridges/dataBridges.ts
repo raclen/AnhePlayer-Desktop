@@ -81,6 +81,7 @@ export function registerDataBridges(): void {
         removeDownload: (platform: string, musicId: string, deleteFile?: boolean) =>
             downloadStore.removeDownload(platform, musicId, deleteFile),
         retryTask: (taskId: string) => downloadStore.retryTask(taskId),
+        retryAllFailed: () => downloadStore.retryAllFailed(),
         pauseAll: () => downloadStore.pauseAll(),
         resumeAll: () => downloadStore.resumeAll(),
         getTasks: (page: number, pageSize: number) => downloadStore.getTasks(page, pageSize),

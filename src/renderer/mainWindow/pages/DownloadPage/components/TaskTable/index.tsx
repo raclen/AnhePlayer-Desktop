@@ -40,8 +40,11 @@ const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
                         {t('download.waiting')}
                     </span>
                 ) : task.status === 'error' ? (
-                    <span className="p-download__status-text p-download__status-text--error">
-                        {t('download.failed')}
+                    <span
+                        className="p-download__status-text p-download__status-text--error"
+                        title={task.error ?? t('download.failed')}
+                    >
+                        {task.error || t('download.failed')}
                     </span>
                 ) : null}
             </td>

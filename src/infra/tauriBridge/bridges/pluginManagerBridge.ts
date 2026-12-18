@@ -55,7 +55,7 @@ import { joinPath } from './data/pathUtils';
 import { getLyricAdapterWeb } from './pluginManager/lyricAdapter';
 import { findMatchingMusicOnPlugin } from './pluginManager/trackMatcher';
 import localPluginDefine, { configureLocalPluginDeps } from './pluginManager/localPlugin';
-import { resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
+import { parseLxMeta, resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
 import {
     createEmptyRollbackManifest,
     extractPluginMetaForSourceGroup,
@@ -1490,6 +1490,81 @@ class TauriPluginManagerService {
         return this.getAllPluginDelegates();
     }
 
+    /** 供 WebDAV 同步读取用户导入的脚本原文，不执行脚本也不访问更新地址。 */
+    public async getInstalledLxSources(): Promise<
+        Array<{
+            sourceHash: string;
+            name: string;
+            version?: string;
+            url?: string;
+            code: string;
+        }>
+    > {
+        await this.pluginsReadyPromise;
+        const byPath = new Map<string, IPlugin.IPluginDelegate>();
+        for (const plugin of this.getAllPluginDelegates()) {
+            if (!plugin.path || !plugin.sourceHash || this.builtinPlugins.has(plugin.platform))
+                continue;
+            byPath.set(plugin.path, plugin);
+        }
+        const fileNames = (await fsReadDir(this.pluginBasePath)).filter(
+            (name) => name.toLowerCase().endsWith('.js') && !name.startsWith('.'),
+        );
+        const sources: Array<{
+            sourceHash: string;
+            name: string;
+            version?: string;
+            url?: string;
+            code: string;
+        }> = [];
+        for (const fileName of fileNames) {
+            const filePath = joinPath(this.pluginBasePath, fileName);
+            const code = await fsReadText(filePath);
+            if (!code) continue;
+            const delegate = byPath.get(filePath) as
+                | (IPlugin.IPluginDelegate & { version?: string; srcUrl?: string })
+                | undefined;
+            const meta = parseLxMeta(code);
+            // 加载失败的脚本仍以文件为身份留在同步集合里，不能因一次加载超时被当成删除。
+            const sourceHash = delegate?.sourceHash || `file:${fileName}`;
+            sources.push({
+                sourceHash,
+                name:
+                    delegate?.sourceName?.trim() ||
+                    resolveLxSourceName(code) ||
+                    meta.name ||
+                    '自定义音源',
+                version: delegate?.version?.trim() || meta.version?.trim() || undefined,
+                url: delegate?.srcUrl?.trim() || undefined,
+                code,
+            });
+        }
+        return sources;
+    }
+
+    /** 删除同步来源；加载失败的脚本按文件身份清理，不经过插件执行。 */
+    public async uninstallLxSource(
+        sourceHash: string,
+    ): Promise<{ success: boolean; message?: string }> {
+        if (!sourceHash.startsWith('file:')) return this.uninstallPlugin(sourceHash);
+        const fileId = sourceHash.slice('file:'.length);
+        if (
+            !fileId.endsWith('.js') ||
+            fileId.includes('/') ||
+            fileId.includes('\\') ||
+            fileId.includes('..')
+        ) {
+            return { success: false, message: '无效的音源文件' };
+        }
+        try {
+            await fsRemoveStrict(joinPath(this.pluginBasePath, fileId));
+            this.loadFailures.delete(fileId);
+            return { success: true };
+        } catch (err: any) {
+            return { success: false, message: err?.message || '删除音源脚本失败' };
+        }
+    }
+
     /** 同步获取首帧缓存（localStorage 镜像），供渲染层 setup 阶段使用 */
     public getCachedPlugins(): IPlugin.IPluginDelegate[] | null {
         try {
@@ -2238,6 +2313,8 @@ export function registerTauriPluginManagerBridge(): void {
         rollbackPlugin: (sourceHash: string) => service.rollbackPlugin(sourceHash),
         updateAllPlugins: () => service.updateAllPlugins(),
         getAllPlugins: () => service.getAllPlugins(),
+        getInstalledLxSources: () => service.getInstalledLxSources(),
+        uninstallLxSource: (sourceHash: string) => service.uninstallLxSource(sourceHash),
         getPluginLoadFailures: () => service.getPluginLoadFailures(),
         retryLoadPlugin: (fileId: string) => service.retryLoadPlugin(fileId),
         setActiveSourceHash: (sourceHash: string) => service.setActiveSourceHash(sourceHash),

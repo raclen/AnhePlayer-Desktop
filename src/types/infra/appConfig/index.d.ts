@@ -141,6 +141,9 @@ interface _IAppConfig {
     'backup.resumeBehavior': 'append' | 'overwrite';
     /** WebDAV 同步模式：开启后自动同步歌单到远程 */
     'backup.webdav.autoSync': boolean;
+    'backup.webdav.syncSongs': boolean;
+    'backup.webdav.syncRadio': boolean;
+    'backup.webdav.syncLxSources': boolean;
     /** URL */
     'backup.webdav.url': string;
     /** 用户名 */

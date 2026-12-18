@@ -7,6 +7,7 @@ import {
     isRadioPlatform,
     isRadioStation,
     snapshotRadioStation,
+    snapshotRadioStationList,
     type IRadioStation,
     type RadioPlatform,
 } from '@common/radioBrowser';
@@ -105,6 +106,22 @@ export function toggleRadioFavorite(
             }
             return [snapshotRadioStation(station), ...current];
         })
+        .catch(reportStorageFailure);
+}
+
+/** 供 WebDAV 同步读取当前收藏快照，不包含直播地址。 */
+export async function getRadioFavoritesSnapshot(platform: RadioPlatform): Promise<IRadioStation[]> {
+    await loadRadioFavorites(platform);
+    return store.get(favorites[platform].listAtom);
+}
+
+/** 整表替换收藏，走列表自身的串行队列以同步 IndexedDB 与界面状态。 */
+export function replaceRadioFavorites(
+    platform: RadioPlatform,
+    stations: IRadioStation[],
+): Promise<void> {
+    return favorites[platform]
+        .update(() => snapshotRadioStationList(stations, platform))
         .catch(reportStorageFailure);
 }
 

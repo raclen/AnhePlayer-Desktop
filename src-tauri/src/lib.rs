@@ -12,6 +12,7 @@ use commands::{
     global_context::*,
     global_shortcut::{self, *},
     http_proxy::*,
+    kugou::*,
     local_meta::*,
     lyric_window::{self, sync_lyric_window, LyricWindowState},
     netease::*,
@@ -304,6 +305,10 @@ pub fn run() {
             qq_recommendations,
             qq_playlists,
             qq_playlist_songs,
+            // 酷狗概念版账号（会话加密存储）
+            kugou_session_read,
+            kugou_session_write,
+            kugou_session_clear,
         ])
         .setup(|app| {
             app.manage(wma::WmaState::new(app.path().app_cache_dir()?.join("wma")));

@@ -629,6 +629,11 @@
             opacity: var(--opacity-disabled);
         }
 
+        &.is-pending {
+            color: var(--color-text-brand);
+            opacity: 1;
+        }
+
         &:focus-visible {
             outline: none;
             box-shadow:
@@ -674,6 +679,23 @@
         .l-player-bar__quality-option--source & {
             margin-left: 0;
         }
+    }
+
+    &__quality-option-pending {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        flex-shrink: 0;
+        margin-left: auto;
+        color: var(--color-text-brand);
+        font-size: var(--text-overline-size);
+        white-space: nowrap;
+    }
+
+    &__quality-option-spinner {
+        flex-shrink: 0;
+        color: var(--color-text-brand);
+        animation: l-player-bar-quality-spin 0.9s linear infinite;
     }
 
     &__popover-value {
@@ -783,5 +805,11 @@
                 transform: scale(0.97);
             }
         }
+    }
+}
+
+@keyframes l-player-bar-quality-spin {
+    to {
+        transform: rotate(360deg);
     }
 }

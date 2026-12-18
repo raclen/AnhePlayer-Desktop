@@ -52,7 +52,7 @@ const defaultAppConfig: IAppConfig = {
     'customize.brandName': '',
     'customize.startupPage': 'favorite',
     // 第三方音乐账号入口默认隐藏；网易云与电台保持原有默认可见
-    'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
+    'customize.hiddenNavItems': ['qq-music', 'kugou-music', 'qishui-music'],
     'customize.hiddenNavDefaultsApplied': false,
     // 默认保留模糊观感；开启后走 global.scss 的 :root.no-blur 降级
     'customize.reduceBlur': false,

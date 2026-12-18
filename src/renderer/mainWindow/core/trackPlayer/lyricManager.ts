@@ -9,6 +9,8 @@ import { compositeKey } from '@common/mediaKey';
 import pluginManager from '@infra/pluginManager/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
+import kugouConcept from '@infra/kugouAccount/renderer';
+import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import { store, currentLyricAtom, progressAtom, associatedLyricAtom } from './store';
 
 /** 歌词偏移写入 mediaMeta 的防抖延迟（ms） */
@@ -40,7 +42,16 @@ class LyricManager {
         store.set(associatedLyricAtom, meta?.associatedLyric?.musicItem ?? null);
 
         try {
-            let lyricSource = await pluginManager.adapters.getLyric(musicItem);
+            let lyricSource: ILyric.ILyricSource | null = null;
+            if (musicItem.platform === KUGOU_CONCEPT_SOURCE) {
+                try {
+                    const rawLrc = await kugouConcept.resolveLyrics(musicItem);
+                    if (rawLrc) lyricSource = { rawLrc } as ILyric.ILyricSource;
+                } catch {
+                    // 酷狗歌词失败时继续尝试本平台插件兜底。
+                }
+            }
+            if (!lyricSource) lyricSource = await pluginManager.adapters.getLyric(musicItem);
 
             // 若插件未获取到歌词且属于网易云平台，尝试从网易云接口获取官方歌词
             if (!this.hasLyricSource(lyricSource) && musicItem.platform === 'wy') {

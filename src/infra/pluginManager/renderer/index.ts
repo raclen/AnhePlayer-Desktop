@@ -23,6 +23,7 @@ import logger from '@infra/logger/renderer';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { CONTEXT_BRIDGE_KEY } from '../common/constant';
 import { matchesPluginPlatform } from '../common/mediaUtil';
+import { formatLxFailureMessage } from '../common/lxFailureText';
 import { sortByPluginOrder } from '../common/sortByOrder';
 import type { IPluginRollbackInfo } from '../common/pluginRollback';
 import {
@@ -724,36 +725,13 @@ async function probeMediaSource(
 }
 
 function formatCheckFailure(stage: 'search' | 'resolve' | 'probe', failure: LxFailure): string {
-    switch (failure.code) {
-        case 'http-status':
-            return failure.status
-                ? i18n.t('plugin.source_check_http_status', { status: failure.status })
-                : i18n.t('plugin.source_check_failed');
-        case 'timeout':
-            return i18n.t('plugin.source_check_timeout');
-        case 'tls':
-            return i18n.t('plugin.source_check_certificate');
-        case 'network':
-            return i18n.t('plugin.source_check_network');
-        case 'no-url':
-            return i18n.t('plugin.source_check_no_url');
-        case 'unsupported-quality':
-            return i18n.t('plugin.source_check_no_quality');
-        case 'response-too-large':
-            return i18n.t('plugin.source_check_response_too_large');
-        case 'empty-response':
-        case 'invalid-response':
-            return i18n.t(
-                stage === 'probe'
-                    ? 'plugin.source_check_not_audio'
-                    : 'plugin.source_check_invalid_response',
-            );
-        case 'script-callback':
-        case 'script-error':
-            return i18n.t('plugin.source_check_script_error');
-        default:
-            return i18n.t('plugin.source_check_failed');
-    }
+    return (
+        formatLxFailureMessage(
+            failure,
+            (key, options) => String(i18n.t(key, options as never)),
+            stage,
+        ) ?? i18n.t('plugin.source_check_failed')
+    );
 }
 
 /**

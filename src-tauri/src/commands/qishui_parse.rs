@@ -567,11 +567,12 @@ pub fn luna_track(track: &Map<String, Value>) -> Option<QishuiSong> {
         return None;
     }
     let raw_title = text_of(Some(&track_value), &["name"]);
-    let title = clean_text(if raw_title.is_empty() {
-        &text_of(Some(&track_value), &["trackName"])
+    let title_source = if raw_title.is_empty() {
+        text_of(Some(&track_value), &["trackName"])
     } else {
-        &raw_title
-    });
+        raw_title
+    };
+    let title = clean_text(&title_source);
     if title.is_empty() {
         return None;
     }

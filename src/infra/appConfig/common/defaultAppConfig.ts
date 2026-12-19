@@ -54,6 +54,8 @@ const defaultAppConfig: IAppConfig = {
     // 第三方音乐账号入口默认隐藏；网易云与电台保持原有默认可见
     'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
     'customize.hiddenNavDefaultsApplied': false,
+    // 汽水账号专区重新开放后，老用户同样需要一次「汽水入口默认隐藏」的合并
+    'customize.hiddenQishuiNavApplied': false,
     // 默认保留模糊观感；开启后走 global.scss 的 :root.no-blur 降级
     'customize.reduceBlur': false,
     // 默认直连；用户可在设置 → 网络里手动填写 HTTP 代理

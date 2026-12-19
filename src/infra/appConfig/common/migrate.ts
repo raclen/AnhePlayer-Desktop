@@ -5,6 +5,9 @@
  * 仅靠默认值不会补上新入口，因此用独立标记做一次性合并：
  * - 只补 QQ / 汽水，不覆盖用户对网易云、电台的既有选择；
  * - 标记写入后不再执行，用户后续手动显示入口不会被再次隐藏。
+ *
+ * 汽水账号专区重新开放后，早期已完成 hiddenNavDefaultsApplied 升级的老用户
+ * 仍需要一次「汽水入口默认隐藏」的合并，因此另设 hiddenQishuiNavApplied 标记。
  */
 import type { HiddenNavItem, IAppConfig } from '@appTypes/infra/appConfig';
 
@@ -16,21 +19,34 @@ export interface HiddenNavMigrationResult {
 }
 
 export function migrateHiddenNavItems(config: IAppConfig): HiddenNavMigrationResult {
-    if (config['customize.hiddenNavDefaultsApplied'] === true) {
-        return { config, changed: false };
+    let nextConfig = config;
+    let changed = false;
+
+    if (config['customize.hiddenNavDefaultsApplied'] !== true) {
+        const current = Array.isArray(config['customize.hiddenNavItems'])
+            ? config['customize.hiddenNavItems']
+            : [];
+        nextConfig = {
+            ...nextConfig,
+            'customize.hiddenNavItems': Array.from(
+                new Set([...current, ...DEFAULT_HIDDEN_NAV_ITEMS]),
+            ),
+            'customize.hiddenNavDefaultsApplied': true,
+        };
+        changed = true;
     }
 
-    const current = Array.isArray(config['customize.hiddenNavItems'])
-        ? config['customize.hiddenNavItems']
-        : [];
-    const next = Array.from(new Set([...current, ...DEFAULT_HIDDEN_NAV_ITEMS]));
+    if (config['customize.hiddenQishuiNavApplied'] !== true) {
+        const current = Array.isArray(nextConfig['customize.hiddenNavItems'])
+            ? nextConfig['customize.hiddenNavItems']
+            : [];
+        nextConfig = {
+            ...nextConfig,
+            'customize.hiddenNavItems': Array.from(new Set([...current, 'qishui-music'])),
+            'customize.hiddenQishuiNavApplied': true,
+        };
+        changed = true;
+    }
 
-    return {
-        config: {
-            ...config,
-            'customize.hiddenNavItems': next,
-            'customize.hiddenNavDefaultsApplied': true,
-        },
-        changed: true,
-    };
+    return { config: nextConfig, changed };
 }

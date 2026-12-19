@@ -484,6 +484,36 @@ test('汽水扩展仍收到原始 track 的 id 与目录字段，大整数和入
     assert.deepEqual(track, before);
 });
 
+test('汽水账号歌单曲目以 qs_ 内部 ID 入库，脚本入参恢复原始数字 ID 且不修改原件', async () => {
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'qishui');
+    const originalId = '7146240707408168993';
+    const track = {
+        id: `qs_${originalId}`,
+        platform: 'qs',
+        title: '晴天',
+        artist: '周杰伦',
+        songmid: originalId,
+        vid: 'v02ad6g',
+        raw: {
+            id: originalId,
+            name: '晴天',
+            artists: [{ id: 'a1', name: '周杰伦' }],
+            album: { id: 'al1', name: '叶惠美' },
+            vid: 'v02ad6g',
+            bit_rates: [{ br: 132231, size: 2858176, quality: 'higher' }],
+        },
+    };
+    const before = structuredClone(track);
+    const info = await snapshotMusicInfo(worker, track);
+    assert.equal(info.id, originalId);
+    assert.equal(info.songId, originalId);
+    assert.equal(info.songmid, originalId);
+    assert.equal(info.raw.id, originalId);
+    assert.equal(info.vid, 'v02ad6g');
+    assert.deepEqual(info.bit_rates, track.raw.bit_rates);
+    assert.deepEqual(track, before);
+});
+
 const qqSheetId = 12345678901;
 const qqPage = (songlist, total, hasmore, overrides = {}) => ({
     code: 0,

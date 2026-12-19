@@ -134,6 +134,8 @@ interface _IAppConfig {
     'customize.hiddenNavItems': HiddenNavItem[];
     /** 定制：是否已完成「QQ / 汽水默认隐藏」的一次性偏好升级 */
     'customize.hiddenNavDefaultsApplied': boolean;
+    /** 定制：是否已完成「汽水入口默认隐藏」的一次性偏好升级 */
+    'customize.hiddenQishuiNavApplied': boolean;
     /** 定制：关闭全站模糊（性能模式），移除 backdrop-filter 合成层并归零 blur token */
     'customize.reduceBlur': boolean;
 

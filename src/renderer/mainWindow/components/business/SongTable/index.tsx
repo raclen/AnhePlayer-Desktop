@@ -22,12 +22,14 @@ import { SortableContext, useSortable } from '@dnd-kit/sortable';
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import { tinykeys } from 'tinykeys';
 import { useTranslation } from 'react-i18next';
-import { CheckCheck, Eraser, ListChecks, X } from 'lucide-react';
+import { CheckCheck, Eraser, ListChecks, ListPlus, X } from 'lucide-react';
 import { cn } from '@common/cn';
 import { getPlatformLabel } from '@common/platformLabel';
 import { RequestStatus } from '@common/constant';
+import { isRadioMedia } from '@common/radioBrowser';
 import { useCurrentMusic } from '../../../core/trackPlayer/hooks';
 import { ListFooter } from '../../ui/ListFooter';
+import { showModal } from '../../ui/Modal/modalManager';
 import { StatusPlaceholder } from '../../ui/StatusPlaceholder';
 import './index.scss';
 import { isSameMedia } from '@common/mediaKey';
@@ -544,6 +546,11 @@ export function SongTable({
         () => (enableSelection ? countVisibleSelectedItems(data, selectedIds) : 0),
         [data, enableSelection, selectedIds],
     );
+    const addableSelectedCount = useMemo(() => {
+        if (!enableSelection || visibleSelectedCount === 0) return 0;
+        return resolveSelectedVisibleItems(data, selectedIds).filter((item) => !isRadioMedia(item))
+            .length;
+    }, [data, enableSelection, selectedIds, visibleSelectedCount]);
     const allVisibleSelected =
         enableSelection && data.length > 0 && visibleSelectedCount === data.length;
     const someVisibleSelected =
@@ -557,7 +564,7 @@ export function SongTable({
     const showSelectionToolbar =
         enableSelection && data.length > 0 && (showSelectionControls || visibleSelectedCount > 1);
 
-    // ── 工具条：全选可见 / 清除 / 开关多选 ──
+    // ── 工具条：全选可见 / 清除 / 批量添加到歌单 / 开关多选 ──
     const handleSelectAllVisible = useCallback(() => {
         commitSelectedIds(collectVisibleSelectionKeys(dataRef.current));
     }, [commitSelectedIds]);
@@ -566,6 +573,16 @@ export function SongTable({
         lastClickIndexRef.current = -1;
         commitSelectedIds(new Set<string>());
     }, [commitSelectedIds]);
+
+    const handleAddSelectedToSheet = useCallback(() => {
+        const items = resolveSelectedItemsRef
+            .current(selectedIdsRef.current)
+            .filter((item) => !isRadioMedia(item));
+        if (items.length === 0) return;
+        showModal('AddMusicToSheetModal', {
+            musicItems: items as IMusic.IMusicItem[],
+        });
+    }, []);
 
     const handleToggleAllVisible = useCallback(() => {
         if (allVisibleSelected) {
@@ -1035,6 +1052,16 @@ export function SongTable({
                         >
                             <Eraser size={13} aria-hidden="true" />
                             <span>{t('playlist.clear_selection')}</span>
+                        </button>
+                        <span className="song-table__selection-divider" aria-hidden="true" />
+                        <button
+                            type="button"
+                            className="song-table__selection-btn song-table__selection-btn--action"
+                            onClick={handleAddSelectedToSheet}
+                            disabled={addableSelectedCount === 0}
+                        >
+                            <ListPlus size={13} aria-hidden="true" />
+                            <span>{t('playlist.add_to_sheet_menu')}</span>
                         </button>
                     </div>
                     {showSelectionControls ? (

@@ -115,6 +115,26 @@
             0 0 0 var(--focus-ring-offset) var(--color-bg-base),
             var(--focus-ring);
     }
+
+    // 批量操作按钮（如添加到歌单）：浅底 + 品牌细描边，与选择控制按钮区分层次
+    &--action {
+        border: 1px solid var(--color-border-brand);
+        background-color: color-mix(in srgb, var(--color-bg-base) 55%, transparent);
+        color: var(--color-text-brand);
+        font-weight: var(--font-weight-medium);
+
+        &:hover:not(:disabled) {
+            background-color: color-mix(in srgb, var(--color-bg-base) 82%, transparent);
+        }
+    }
+}
+
+.song-table__selection-divider {
+    width: 1px;
+    height: 14px;
+    margin: 0 2px;
+    background-color: var(--color-border-brand);
+    flex-shrink: 0;
 }
 
 .song-table__selection-done {

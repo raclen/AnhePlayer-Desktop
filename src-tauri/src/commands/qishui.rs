@@ -2269,8 +2269,11 @@ mod tests {
             passport_install_id: "123456789012345".to_string(),
             car_device_id: "1234567890123456789".to_string(),
         };
-        assert!(leading_zero.ensure_valid());
+        // 首位为 0 的设备号无效，ensure_valid 会重新生成合规编号
         assert!(!is_passport_device_id(&leading_zero.passport_device_id));
+        assert!(leading_zero.ensure_valid());
+        assert!(is_passport_device_id(&leading_zero.passport_device_id));
+        assert_ne!(leading_zero.passport_device_id, "0234567890123456");
     }
 
     #[test]

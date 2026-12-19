@@ -672,7 +672,10 @@ mod tests {
 
     #[test]
     fn app_identity_matches_md5_constant() {
-        assert_eq!(md5_upper("com.luna.music.car"), APP_IDENTITY);
+        assert_eq!(
+            md5_upper("com.luna.music.car").to_ascii_lowercase(),
+            APP_IDENTITY
+        );
     }
 
     #[test]

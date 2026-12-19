@@ -1,6 +1,7 @@
 export const PLATFORM_LABEL_MAP: Record<string, string> = {
     kw: '酷我音乐',
     kg: '酷狗音乐',
+    kg_concept: '酷狗概念版',
     tx: 'QQ音乐',
     wy: '网易云音乐',
     mg: '咪咕音乐',

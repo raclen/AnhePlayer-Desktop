@@ -22,11 +22,17 @@ import { CONTEXT_BRIDGE_KEY as PLUGIN_KEY } from '@infra/pluginManager/common/co
 import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
 import { LX_DOWNLOAD_BUDGET_MS, withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
+import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
+import {
+    isKugouConceptQualityAvailable,
+    KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE,
+} from '@infra/kugouAccount/common/lxDownload';
 import type {
     IDownloadProgress,
     IDownloadTask,
     IDownloadTaskEvent,
     IAddDownloadParams,
+    IRetryDownloadOptions,
 } from '@appTypes/infra/downloadManager';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import type { IGetMediaSourceResult } from '@appTypes/infra/pluginManager';
@@ -381,6 +387,7 @@ class DownloadStore {
         musicItem: IMusic.IMusicItem | IMusicItemSlim,
         targetQuality: IMusic.IQualityKey,
         downloadPath: string,
+        options?: { sourceHash?: string | null; kugouConcept?: boolean },
     ): IDownloadTask {
         const platform = musicItem.platform;
         const musicId = String(musicItem.id);
@@ -405,6 +412,8 @@ class DownloadStore {
             mediaSource: null,
             musicItemRaw: safeStringify(musicItem),
             error: null,
+            sourceHash: options?.sourceHash ?? null,
+            ...(options?.kugouConcept ? { kugouConcept: true } : {}),
             createdAt: now,
             updatedAt: now,
         };
@@ -427,6 +436,9 @@ class DownloadStore {
         await this.refreshConfig();
         const data = await this.init();
         const musicItem = params.musicItem;
+        if (musicItem.platform === KUGOU_CONCEPT_SOURCE) {
+            throw new Error('酷狗概念版歌曲仅支持通过显式洛雪下载入口下载');
+        }
         const { targetQuality, downloadPath } = this.resolveDownloadContext(params.quality);
 
         const platform = musicItem.platform;
@@ -444,7 +456,10 @@ class DownloadStore {
             throw new Error('该歌曲已下载');
         }
 
-        const task = this.buildNewTask(musicItem, targetQuality, downloadPath);
+        const task = this.buildNewTask(musicItem, targetQuality, downloadPath, {
+            sourceHash: params.sourceHash,
+            kugouConcept: params.kugouConcept,
+        });
         data.tasks.push(task);
         this.file.scheduleSave();
         this.enqueueTask(task.id);
@@ -539,7 +554,11 @@ class DownloadStore {
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
         strictQuality = false,
+        options: { sourceHash?: string | null } = {},
     ): Promise<IGetMediaSourceResult | null> {
+        if (musicItem.platform === KUGOU_CONCEPT_SOURCE) {
+            throw new Error('酷狗概念版歌曲仅支持通过显式洛雪下载入口下载');
+        }
         const pluginMod = (window as any)[PLUGIN_KEY];
         if (!pluginMod) throw new Error('插件系统不可用');
         const plugins = (await pluginMod.getAllPlugins()) as IPlugin.IPluginDelegate[];
@@ -550,11 +569,19 @@ class DownloadStore {
                 p.supportedMethod?.includes('getMediaSource') &&
                 matchesPluginPlatform(p, musicItem.platform),
         );
-        const plugin =
-            matching.find((p) => p.sourceHash === activeSourceHash) ??
-            matching.find((p) => pluginMeta[p.hash]?.enabled !== false) ??
-            matching[0];
-        if (!plugin) throw new Error(`未找到平台插件：${musicItem.platform}`);
+        const plugin = options.sourceHash
+            ? matching.find(
+                  (p) =>
+                      (p.hash === options.sourceHash || p.sourceHash === options.sourceHash) &&
+                      pluginMeta[p.hash]?.enabled !== false,
+              )
+            : (matching.find((p) => p.sourceHash === activeSourceHash) ??
+              matching.find((p) => pluginMeta[p.hash]?.enabled !== false) ??
+              matching[0]);
+        if (!plugin) {
+            if (options.sourceHash) throw new Error('所选音源不可用，请重新选择音源');
+            throw new Error(`未找到平台插件：${musicItem.platform}`);
+        }
         const fallbackMode = this.config['download.whenQualityMissing'] ?? 'lower';
         return (await pluginMod.getMediaSource({
             hash: plugin.hash,
@@ -717,6 +744,20 @@ class DownloadStore {
             }
         }
 
+        // 概念版歌曲先校验所选品质是否存在，不存在则直接失败，不自动降级
+        if (
+            task.kugouConcept &&
+            musicItem &&
+            !isKugouConceptQualityAvailable(musicItem, task.quality)
+        ) {
+            task.status = 'error';
+            task.error = KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE;
+            task.updatedAt = Date.now();
+            this.file.scheduleSave();
+            this.emitTaskEvent({ task: cloneTask(task), type: 'error' });
+            return;
+        }
+
         // 2. 延迟获取媒体源（任务真正开始执行时才请求；失败自动重试一次，插件可能刚装好/处于瞬时空档）
         const isStrict = this.config['download.whenQualityMissing'] === 'strict';
         const tried = this.triedQualities.get(task.id) ?? new Set<IMusic.IQualityKey>();
@@ -734,8 +775,12 @@ class DownloadStore {
                         musicItem,
                         requestedQuality,
                         isStrict,
+                        { sourceHash: task.sourceHash },
                     );
                     if (source?.url) {
+                        if (task.kugouConcept && source.quality !== requestedQuality) {
+                            throw new Error(KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE);
+                        }
                         if (source.quality && source.quality !== requestedQuality) {
                             tried.add(source.quality);
                             const requestedRank = QUALITY_KEYS.indexOf(requestedQuality);
@@ -772,9 +817,12 @@ class DownloadStore {
         // 3. 无媒体源 → 标记错误
         if (!task.mediaSource) {
             task.status = 'error';
-            task.error = formatDownloadError(
-                sourceError ? `无法获取歌曲源：${sourceError}` : '无法获取歌曲源',
-            );
+            task.error =
+                sourceError === KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE
+                    ? sourceError
+                    : formatDownloadError(
+                          sourceError ? `无法获取歌曲源：${sourceError}` : '无法获取歌曲源',
+                      );
             task.updatedAt = Date.now();
             this.file.scheduleSave();
             this.emitTaskEvent({ task: cloneTask(task), type: 'error' });
@@ -1059,12 +1107,24 @@ class DownloadStore {
         task.updatedAt = Date.now();
     }
 
-    public async retryTask(taskId: string): Promise<void> {
+    public async retryTask(taskId: string, options?: IRetryDownloadOptions): Promise<void> {
         const data = await this.init();
         const task = data.tasks.find((t) => t.id === taskId);
         if (!task || task.status !== 'error') return;
 
         await this.prepareTaskForRetry(task);
+        const prevQuality = task.quality;
+        const prevSourceHash = task.sourceHash;
+        if (options?.quality) task.quality = options.quality;
+        if (options?.sourceHash) task.sourceHash = options.sourceHash;
+        if (
+            (options?.quality && options.quality !== prevQuality) ||
+            (options?.sourceHash && options.sourceHash !== prevSourceHash)
+        ) {
+            if (task.tempPath) await removePath(task.tempPath);
+            task.downloadedBytes = 0;
+            task.totalBytes = 0;
+        }
         this.file.scheduleSave();
         this.enqueueTask(taskId);
         this.emitTaskEvent({ task: cloneTask(task), type: 'status-changed' });

@@ -7,10 +7,12 @@ import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { RoutePaths } from '@renderer/mainWindow/routes';
 import appConfig from '@infra/appConfig/renderer';
 import type { HiddenNavItem } from '@appTypes/infra/appConfig';
+import { KugouAccountSettingsCard } from './KugouAccountSettingsCard';
 
 /** 开关按「开=显示」展示，内部仍沿用负向 hiddenNavItems 原键与原值 */
 const EXTENSION_NAV_OPTIONS: { value: HiddenNavItem; labelKey: string }[] = [
     { value: RoutePaths.QqMusic, labelKey: 'settings.extensions.qq' },
+    { value: RoutePaths.KugouMusic, labelKey: 'settings.extensions.kugou' },
     { value: RoutePaths.NeteaseRecommend, labelKey: 'settings.extensions.netease' },
     { value: RoutePaths.Radio, labelKey: 'settings.extensions.radio' },
 ];
@@ -46,24 +48,29 @@ export function ExtensionSection() {
     );
 
     return (
-        <SettingsCard
-            title={t('settings.section_name.extensions')}
-            subtitle={t('settings.extensions.subtitle')}
-        >
-            {EXTENSION_NAV_OPTIONS.map((option) => (
-                <SettingRow
-                    key={option.value}
-                    label={t(option.labelKey)}
-                    description={t('settings.extensions.show_in_sidebar')}
-                    control={
-                        <Toggle
-                            aria-label={t(option.labelKey)}
-                            checked={!hiddenSet.has(option.value)}
-                            onChange={(visible) => handleVisibilityChange(option.value, visible)}
-                        />
-                    }
-                />
-            ))}
-        </SettingsCard>
+        <>
+            <SettingsCard
+                title={t('settings.section_name.extensions')}
+                subtitle={t('settings.extensions.subtitle')}
+            >
+                {EXTENSION_NAV_OPTIONS.map((option) => (
+                    <SettingRow
+                        key={option.value}
+                        label={t(option.labelKey)}
+                        description={t('settings.extensions.show_in_sidebar')}
+                        control={
+                            <Toggle
+                                aria-label={t(option.labelKey)}
+                                checked={!hiddenSet.has(option.value)}
+                                onChange={(visible) =>
+                                    handleVisibilityChange(option.value, visible)
+                                }
+                            />
+                        }
+                    />
+                ))}
+            </SettingsCard>
+            <KugouAccountSettingsCard />
+        </>
     );
 }

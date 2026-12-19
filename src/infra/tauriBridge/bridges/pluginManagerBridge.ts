@@ -28,6 +28,7 @@ import { CONTEXT_BRIDGE_KEY as SHEET_KEY } from '@infra/musicSheet/common/consta
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { methodNormalizers } from '@infra/pluginManager/main/normalizer';
 import { canReuseMusicId, matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
+import { pluginCircuitBreaker } from '@infra/pluginManager/common/pluginCircuitBreaker';
 import {
     getMediaSourceAdapter,
     type IGetMediaSourceAdapterParams,
@@ -668,18 +669,29 @@ class TauriPluginManagerService {
             processedArgs = normalizer.beforeCall(processedArgs);
         }
 
-        // 调用插件方法
+        // 调用插件方法；连续出现 401/403/429/5xx 时在会话内短暂熔断，避免重复请求失效接口。
+        const circuitKey = loaded.hash;
+        pluginCircuitBreaker.assertAvailable(circuitKey);
         let result: any;
-        if (loaded.host) {
-            result = await loaded.host.callMethod(
-                pluginPlatform,
-                method,
-                processedArgs,
-                timeoutMs,
-                signal,
-            );
-        } else {
-            result = await (loaded.instance as any)[method].apply(loaded.instance, processedArgs);
+        try {
+            if (loaded.host) {
+                result = await loaded.host.callMethod(
+                    pluginPlatform,
+                    method,
+                    processedArgs,
+                    timeoutMs,
+                    signal,
+                );
+            } else {
+                result = await (loaded.instance as any)[method].apply(
+                    loaded.instance,
+                    processedArgs,
+                );
+            }
+            pluginCircuitBreaker.recordSuccess(circuitKey);
+        } catch (error) {
+            pluginCircuitBreaker.recordFailure(circuitKey, error);
+            throw error;
         }
         throwIfLxCancelled(signal);
 

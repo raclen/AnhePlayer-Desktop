@@ -751,6 +751,8 @@ function formatCheckFailure(stage: 'search' | 'resolve' | 'probe', failure: LxFa
         case 'script-callback':
         case 'script-error':
             return i18n.t('plugin.source_check_script_error');
+        case 'circuit-open':
+            return i18n.t('plugin.source_check_circuit_open');
         default:
             return i18n.t('plugin.source_check_failed');
     }

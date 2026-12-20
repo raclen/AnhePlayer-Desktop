@@ -1098,6 +1098,9 @@ function mapKugouSongInfo(item: any, platform: string): IMusic.IMusicItem {
         duration: normalizeDurationSeconds(item.duration ?? item.timelength),
         raw: item,
         hash: item.hash ?? item.HASH,
+        songmid: item.songmid ?? item.song_id ?? item.audio_id,
+        albumId: item.album_id ?? item.albumid,
+        albumAudioId: item.album_audio_id ?? item.audio_id,
     };
 }
 

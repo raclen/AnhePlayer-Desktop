@@ -31,7 +31,6 @@ import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Input } from '../../components/ui/Input';
-import { ListFooter } from '../../components/ui/ListFooter';
 import MediaGrid, { type IMediaGridItem } from '../../components/ui/MediaGrid';
 import { SongToolbar } from '../../components/ui/SongToolbar';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
@@ -55,15 +54,14 @@ interface PlaylistDetail {
     playlistId: string;
     title: string;
     songs: IMusic.IMusicItem[];
-    /** null = 已到底；undefined = 服务端未提供下一页游标 */
-    nextCursor: string | null | undefined;
     status: RequestStatus;
-    loadMoreStatus: RequestStatus;
 }
 
 const LOGIN_POLL_INTERVAL_MS = 2500;
 const LOGIN_POLL_FAILURE_LIMIT = 5;
 const SMS_COOLDOWN_SECONDS = 60;
+/** 歌单全量拉取最大页数保护，防止上游游标异常导致无限循环 */
+const MAX_PLAYLIST_TRACK_PAGES = 500;
 
 function toPlaylistGridItem(item: {
     id: string;
@@ -216,6 +214,8 @@ export default function QishuiMusicPage() {
     useEffect(
         () => () => {
             loginSeqRef.current++;
+            playlistSeqRef.current++;
+            detailSeqRef.current++;
             if (cooldownTimerRef.current) clearInterval(cooldownTimerRef.current);
         },
         [],
@@ -263,10 +263,7 @@ export default function QishuiMusicPage() {
             playlistStatusRef.current = RequestStatus.Pending;
             setPlaylistStatus(RequestStatus.Pending);
             try {
-                const page = await qishuiAccount.getPlaylists(
-                    target === 'collected',
-                    targetScope,
-                );
+                const page = await qishuiAccount.getPlaylists(target === 'collected', targetScope);
                 if (
                     seq !== playlistSeqRef.current ||
                     generation !== generationRef.current ||
@@ -302,68 +299,56 @@ export default function QishuiMusicPage() {
     );
 
     const loadPlaylistTracks = useCallback(
-        async (
-            target: { playlistId: string; title: string },
-            targetScope: string,
-            mode: 'replace' | 'append',
-        ) => {
+        async (target: { playlistId: string; title: string }, targetScope: string) => {
             if (!targetScope) return;
-            const previous = playlistDetailRef.current;
-            if (mode === 'append') {
-                if (!previous || previous.loadMoreStatus === RequestStatus.Pending) return;
-                if (previous.nextCursor == null) return;
-            }
             const seq = ++detailSeqRef.current;
             const generation = generationRef.current;
+            const isCancelled = () =>
+                seq !== detailSeqRef.current ||
+                generation !== generationRef.current ||
+                targetScope !== currentScopeRef.current;
+
             setPlaylistDetail((current) => {
                 if (!current || current.playlistId !== target.playlistId) return current;
-                return mode === 'append'
-                    ? { ...current, loadMoreStatus: RequestStatus.Pending }
-                    : { ...current, status: RequestStatus.Pending, loadMoreStatus: RequestStatus.Done };
+                return { ...current, status: RequestStatus.Pending };
             });
             try {
-                const cursor = mode === 'append' ? (previous?.nextCursor ?? null) : null;
-                const result = await qishuiAccount.getPlaylistTracks(
-                    target.playlistId,
-                    cursor,
-                    targetScope,
-                );
-                if (
-                    seq !== detailSeqRef.current ||
-                    generation !== generationRef.current ||
-                    targetScope !== currentScopeRef.current
-                ) {
-                    return;
+                const allSongs: IMusic.IMusicItem[] = [];
+                const seenCursors = new Set<string>();
+                let resolvedTitle = target.title;
+                let cursor: string | null = null;
+
+                for (let page = 0; page < MAX_PLAYLIST_TRACK_PAGES; page += 1) {
+                    const result = await qishuiAccount.getPlaylistTracks(
+                        target.playlistId,
+                        cursor,
+                        targetScope,
+                    );
+                    if (isCancelled()) return;
+                    if (result.title) resolvedTitle = result.title;
+                    allSongs.push(...result.songs);
+
+                    const nextCursor = result.nextCursor ?? null;
+                    if (!nextCursor) break;
+                    if (nextCursor === cursor || seenCursors.has(nextCursor)) {
+                        throw new Error(t('qishui.playlist_cursor_stuck'));
+                    }
+                    seenCursors.add(nextCursor);
+                    cursor = nextCursor;
                 }
-                if (
-                    mode === 'append' &&
-                    result.nextCursor != null &&
-                    result.nextCursor === cursor
-                ) {
-                    throw new Error(t('qishui.playlist_cursor_stuck'));
-                }
+
+                if (isCancelled()) return;
                 setPlaylistDetail((current) => {
                     if (!current || current.playlistId !== target.playlistId) return current;
                     return {
                         ...current,
-                        title: result.title || current.title || target.title,
-                        songs:
-                            mode === 'append'
-                                ? [...current.songs, ...result.songs]
-                                : result.songs,
-                        nextCursor: result.nextCursor ?? null,
+                        title: resolvedTitle || current.title || target.title,
+                        songs: allSongs,
                         status: RequestStatus.Done,
-                        loadMoreStatus: RequestStatus.Done,
                     };
                 });
             } catch (error) {
-                if (
-                    seq !== detailSeqRef.current ||
-                    generation !== generationRef.current ||
-                    targetScope !== currentScopeRef.current
-                ) {
-                    return;
-                }
+                if (isCancelled()) return;
                 if (isQishuiSessionChanged(error)) {
                     const next = await refresh(true);
                     if (!next.connected || next.scope !== targetScope) return;
@@ -375,9 +360,7 @@ export default function QishuiMusicPage() {
                 }
                 setPlaylistDetail((current) => {
                     if (!current || current.playlistId !== target.playlistId) return current;
-                    return mode === 'append'
-                        ? { ...current, loadMoreStatus: RequestStatus.Error }
-                        : { ...current, status: RequestStatus.Error };
+                    return { ...current, status: RequestStatus.Error };
                 });
             }
         },
@@ -566,7 +549,6 @@ export default function QishuiMusicPage() {
             void loadPlaylistTracks(
                 { playlistId: detail.playlistId, title: detail.title },
                 targetScope,
-                'replace',
             );
             return;
         }
@@ -577,7 +559,9 @@ export default function QishuiMusicPage() {
         (next: PlaylistScope) => {
             if (next === playlistScope) return;
             playlistSeqRef.current++;
+            detailSeqRef.current++;
             playlistStatusRef.current = RequestStatus.Idle;
+            playlistDetailRef.current = null;
             setPlaylistScope(next);
             setPlaylists([]);
             setPlaylistStatus(RequestStatus.Idle);
@@ -594,18 +578,12 @@ export default function QishuiMusicPage() {
                 playlistId: item.id,
                 title: item.title,
                 songs: [],
-                nextCursor: undefined,
                 status: RequestStatus.Pending,
-                loadMoreStatus: RequestStatus.Done,
             };
             setPlaylistDetail(playlistDetailRef.current);
             setSearchValue('');
             if (scope) {
-                void loadPlaylistTracks(
-                    { playlistId: item.id, title: item.title },
-                    scope,
-                    'replace',
-                );
+                void loadPlaylistTracks({ playlistId: item.id, title: item.title }, scope);
             }
         },
         [scope, loadPlaylistTracks],
@@ -725,11 +703,7 @@ export default function QishuiMusicPage() {
                             {qrTicket ? t('qishui.qr_regenerate') : t('qishui.qr_create')}
                         </Button>
                         {qrTicket && (
-                            <Button
-                                variant="secondary"
-                                size="md"
-                                onClick={cancelLogin}
-                            >
+                            <Button variant="secondary" size="md" onClick={cancelLogin}>
                                 {t('qishui.qr_cancel')}
                             </Button>
                         )}
@@ -771,9 +745,7 @@ export default function QishuiMusicPage() {
                             type="button"
                             variant="secondary"
                             size="md"
-                            disabled={
-                                !/^1[0-9]{10}$/.test(mobile) || smsBusy || smsCooldown > 0
-                            }
+                            disabled={!/^1[0-9]{10}$/.test(mobile) || smsBusy || smsCooldown > 0}
                             onClick={() => void sendSms()}
                         >
                             {smsCooldown > 0
@@ -785,9 +757,7 @@ export default function QishuiMusicPage() {
                             variant="primary"
                             size="md"
                             loading={smsBusy}
-                            disabled={
-                                !/^1[0-9]{10}$/.test(mobile) || !/^[0-9]{6}$/.test(smsCode)
-                            }
+                            disabled={!/^1[0-9]{10}$/.test(mobile) || !/^[0-9]{6}$/.test(smsCode)}
                         >
                             {t('qishui.sms_login')}
                         </Button>
@@ -914,14 +884,14 @@ export default function QishuiMusicPage() {
                         </Button>
                         <div className="p-qishui-music__detail-title">
                             <span>{playlistDetail.title}</span>
-                            <span className="p-qishui-music__detail-count">
-                                {t(
-                                    playlistDetail.nextCursor == null
-                                        ? 'qishui.total_count'
-                                        : 'qishui.loaded_count',
-                                    { count: playlistDetail.songs.length },
-                                )}
-                            </span>
+                            {(playlistDetail.status === RequestStatus.Done ||
+                                playlistDetail.songs.length > 0) && (
+                                <span className="p-qishui-music__detail-count">
+                                    {t('qishui.total_count', {
+                                        count: playlistDetail.songs.length,
+                                    })}
+                                </span>
+                            )}
                         </div>
                     </div>
 
@@ -931,11 +901,6 @@ export default function QishuiMusicPage() {
                             searchValue={searchValue}
                             onSearchChange={setSearchValue}
                             onPlayAll={handlePlayAll}
-                            playAllLabel={
-                                playlistDetail.nextCursor == null
-                                    ? undefined
-                                    : t('qishui.play_loaded')
-                            }
                             disabled={playlistDetail.songs.length === 0}
                         >
                             <Button
@@ -951,6 +916,7 @@ export default function QishuiMusicPage() {
                                 variant="secondary"
                                 size="md"
                                 icon={<RotateCw size={16} />}
+                                loading={playlistDetail.status === RequestStatus.Pending}
                                 onClick={() => void handleRefresh()}
                             >
                                 {t('common.retry')}
@@ -979,44 +945,6 @@ export default function QishuiMusicPage() {
                             onRowContextMenu={handleRowContextMenu}
                         />
                     )}
-                    {playlistDetail.status === RequestStatus.Done &&
-                        playlistDetail.nextCursor != null && (
-                            <div className="p-qishui-music__more">
-                                {playlistDetail.loadMoreStatus === RequestStatus.Pending ||
-                                playlistDetail.loadMoreStatus === RequestStatus.Error ? (
-                                    <ListFooter
-                                        status={playlistDetail.loadMoreStatus}
-                                        onRetry={() =>
-                                            void loadPlaylistTracks(
-                                                {
-                                                    playlistId: playlistDetail.playlistId,
-                                                    title: playlistDetail.title,
-                                                },
-                                                scope,
-                                                'append',
-                                            )
-                                        }
-                                    />
-                                ) : (
-                                    <Button
-                                        variant="secondary"
-                                        size="sm"
-                                        onClick={() =>
-                                            void loadPlaylistTracks(
-                                                {
-                                                    playlistId: playlistDetail.playlistId,
-                                                    title: playlistDetail.title,
-                                                },
-                                                scope,
-                                                'append',
-                                            )
-                                        }
-                                    >
-                                        {t('netease.load_more')}
-                                    </Button>
-                                )}
-                            </div>
-                        )}
                 </>
             ) : (
                 <>

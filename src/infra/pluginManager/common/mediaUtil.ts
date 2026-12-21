@@ -84,8 +84,7 @@ export function attachLxSourceKeyToSheetResult(
         sheet && typeof sheet === 'object' && !Array.isArray(sheet)
             ? { ...sheet, lxSourceKey }
             : sheet;
-    const attachList = (items: unknown) =>
-        Array.isArray(items) ? items.map(attach) : items;
+    const attachList = (items: unknown) => (Array.isArray(items) ? items.map(attach) : items);
 
     if (method === 'search' && args[2] === 'sheet' && Array.isArray(result.data)) {
         return { ...result, data: attachList(result.data) };
@@ -93,7 +92,13 @@ export function attachLxSourceKeyToSheetResult(
     if (method === 'getRecommendSheetsByTag' && Array.isArray(result.data)) {
         return { ...result, data: attachList(result.data) };
     }
-    if (method === 'getTopLists' && Array.isArray(result)) return result.map(attach);
+    if (method === 'getTopLists' && Array.isArray(result)) {
+        return result.map((group: any) =>
+            group && typeof group === 'object' && Array.isArray(group.data)
+                ? { ...group, data: attachList(group.data) }
+                : attach(group),
+        );
+    }
     if (method === 'getMusicSheetInfo' && result.sheetItem) {
         return { ...result, sheetItem: attach(result.sheetItem) };
     }

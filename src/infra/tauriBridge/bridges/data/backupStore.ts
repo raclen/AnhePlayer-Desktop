@@ -622,6 +622,16 @@ class BackupStore {
         return COMPANION_MAX_LX_SOURCE_ITEMS;
     }
 
+    private assertCompanionOutputLimit(
+        section: CompanionSectionKey,
+        entryCount: number,
+        passthroughCount: number,
+    ): void {
+        if (entryCount + passthroughCount > this.companionSectionLimit(section)) {
+            throw new Error('合并后的同步条目超过数量限制，请减少后重试');
+        }
+    }
+
     private async readCompanionSection(section: CompanionSectionKey): Promise<IParsedSection> {
         const parsed =
             section === 'domesticRadio'
@@ -733,9 +743,7 @@ class BackupStore {
                 passthrough = remote.passthrough;
                 conflicts += outcome.conflicts;
             }
-            if (merged.length > this.companionSectionLimit(section)) {
-                throw new Error('合并后的同步条目超过数量限制，请减少后重试');
-            }
+            this.assertCompanionOutputLimit(section, merged.length, passthrough.length);
             if (section === 'domesticRadio') radioCount = merged.length;
             else if (section === 'onlinePlaylists') onlinePlaylistsCount = merged.length;
             else lxSourcesCount = merged.length;
@@ -754,11 +762,7 @@ class BackupStore {
             await this.putCompanionDocument(creds, document);
         }
         for (const [section, pending] of localToApply) {
-            await this.applyCompanionEntries(
-                section,
-                pending.entries,
-                pending.observedEntries,
-            );
+            await this.applyCompanionEntries(section, pending.entries, pending.observedEntries);
         }
         const direction: WebDavSyncDirection =
             localToApply.size && remoteChanged
@@ -813,15 +817,14 @@ class BackupStore {
                       ),
                       conflicts: 0,
                   };
+            const passthrough = remote?.passthrough ?? [];
+            this.assertCompanionOutputLimit(section, outcome.entries.length, passthrough.length);
             conflicts += outcome.conflicts;
             if (section === 'domesticRadio') radioCount = outcome.entries.length;
             else if (section === 'onlinePlaylists') onlinePlaylistsCount = outcome.entries.length;
             else lxSourcesCount = outcome.entries.length;
             if (!remote || !equalFingerprints(remote.entries, outcome.entries)) {
-                replacements[section] = itemsFromEntries(
-                    outcome.entries,
-                    remote?.passthrough ?? [],
-                );
+                replacements[section] = itemsFromEntries(outcome.entries, passthrough);
                 changed = true;
             }
         }

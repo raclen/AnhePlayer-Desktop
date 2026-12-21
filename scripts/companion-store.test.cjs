@@ -39,7 +39,11 @@ function loadSync() {
 }
 
 test('洛雪歌单返回值保留规范平台代码而不改动歌曲搜索', () => {
-    const mediaUtil = loadSource(resolve(src, 'infra/pluginManager/common/mediaUtil.ts'), {}, new Map());
+    const mediaUtil = loadSource(
+        resolve(src, 'infra/pluginManager/common/mediaUtil.ts'),
+        {},
+        new Map(),
+    );
     const sheets = mediaUtil.attachLxSourceKeyToSheetResult(
         'search',
         ['关键词', 1, 'sheet'],
@@ -56,6 +60,15 @@ test('洛雪歌单返回值保留规范平台代码而不改动歌曲搜索', ()
         'wy',
     );
     assert.equal(songs.data[0].lxSourceKey, undefined);
+
+    const topLists = mediaUtil.attachLxSourceKeyToSheetResult(
+        'getTopLists',
+        [],
+        [{ title: '流行榜', data: [{ platform: '非标准展示名', id: '789', title: '榜单歌单' }] }],
+        'wy',
+    );
+    assert.equal(topLists[0].lxSourceKey, undefined);
+    assert.equal(topLists[0].data[0].lxSourceKey, 'wy');
 });
 
 function createStoreHarness(
@@ -452,6 +465,68 @@ test('拒绝超限的远端在线歌单与超限并集，且有界清洗元数�
     assert.equal(unionHarness.getOnline().length, 300);
 });
 
+test('WebDAV 备份拒绝超限的在线歌单并集', async (t) => {
+    const makeEntry = (sourceId, playlistId) => ({
+        sourceId,
+        playlistId: String(playlistId),
+        name: `歌单${playlistId}`,
+        subtitle: '',
+        bookmarkedAt: 1,
+    });
+    const local = Array.from({ length: 300 }, (_, i) => makeEntry('tx', i + 1));
+    const remote = Array.from({ length: 300 }, (_, i) => makeEntry('wy', i + 1001));
+    const raw = JSON.stringify({
+        version: 1,
+        sections: { onlinePlaylists: { items: remote } },
+    });
+    const harness = createStoreHarness(t, {
+        server: { '/AnhePlayer/AnhePlayerSyncData.json': raw },
+        online: local,
+        syncOnline: true,
+    });
+
+    const result = await harness.backupStore.backupToWebDAV();
+    assert.equal(result.success, false);
+    assert.match(result.error, /合并后的同步条目超过数量限制/);
+    assert.equal(harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'], raw);
+});
+
+test('同步和备份均将透传条目计入在线歌单数量上限', async (t) => {
+    const makeEntry = (sourceId, playlistId) => ({
+        sourceId,
+        playlistId: String(playlistId),
+        name: `歌单${playlistId}`,
+        subtitle: '',
+        bookmarkedAt: 1,
+    });
+    const passthrough = Array.from({ length: 499 }, (_, i) => ({
+        sourceId: 'unknown',
+        playlistId: `legacy-${i}`,
+        name: `兼容条目${i}`,
+    }));
+    const raw = JSON.stringify({
+        version: 1,
+        sections: {
+            onlinePlaylists: {
+                items: [makeEntry('wy', 'remote'), ...passthrough],
+            },
+        },
+    });
+    const local = [makeEntry('tx', 'local-1'), makeEntry('tx', 'local-2')];
+
+    for (const operation of ['syncWebDAV', 'backupToWebDAV']) {
+        const harness = createStoreHarness(t, {
+            server: { '/AnhePlayer/AnhePlayerSyncData.json': raw },
+            online: local,
+            syncOnline: true,
+        });
+        const result = await harness.backupStore[operation]();
+        assert.equal(result.success, false);
+        assert.match(result.error, /合并后的同步条目超过数量限制/);
+        assert.equal(harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'], raw);
+    }
+});
+
 test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返一致', async () => {
     const sync = loadSync();
     let starred = [
@@ -637,7 +712,12 @@ test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返�
         id: '88',
         title: '同步期间新收藏',
         artwork: null,
-        raw: JSON.stringify({ platform: 'kw', lxSourceKey: 'kw', id: '88', title: '同步期间新收藏' }),
+        raw: JSON.stringify({
+            platform: 'kw',
+            lxSourceKey: 'kw',
+            id: '88',
+            title: '同步期间新收藏',
+        }),
         sortOrder: 0,
         starredAt: 5000,
     });
@@ -646,8 +726,14 @@ test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返�
         observedBeforeConcurrentChange.entries,
     );
     const afterConcurrentChange = await dataModule.readLocalOnlinePlaylistSection();
-    assert.equal(afterConcurrentChange.entries.some((entry) => entry.key === 'wy:123'), false);
-    assert.equal(afterConcurrentChange.entries.some((entry) => entry.key === 'kw:88'), true);
+    assert.equal(
+        afterConcurrentChange.entries.some((entry) => entry.key === 'wy:123'),
+        false,
+    );
+    assert.equal(
+        afterConcurrentChange.entries.some((entry) => entry.key === 'kw:88'),
+        true,
+    );
 });
 
 test('收藏读取失败时不推送删除，也不推进同步基线', async (t) => {

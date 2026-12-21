@@ -285,8 +285,8 @@ export function makeOnlinePlaylistEntry(fields: IOnlinePlaylistFields): ISyncEnt
     const sourceId = typeof fields.sourceId === 'string' ? fields.sourceId.trim() : '';
     if (!isSupportedOnlinePlaylistSource(sourceId)) return null;
     const playlistId = typeof fields.playlistId === 'string' ? fields.playlistId.trim() : '';
-    const name = typeof fields.name === 'string' ? fields.name.trim() : '';
-    if (!playlistId || !name) return null;
+    const name = typeof fields.name === 'string' ? fields.name.trim().slice(0, 160) : '';
+    if (!playlistId || playlistId.length > 256 || !name) return null;
     const coverUrl = cleanOnlinePlaylistCoverUrl(fields.coverUrl);
     const subtitle =
         typeof fields.subtitle === 'string' ? fields.subtitle.trim().slice(0, 120) : '';

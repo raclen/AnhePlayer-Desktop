@@ -4,16 +4,18 @@ import {
     type IRadioStation,
 } from '@common/radioBrowser';
 import { safeParse } from '@common/safeSerialize';
+import { PLATFORM_LABEL_MAP } from '@common/platformLabel';
 import { getRadioFavoritesSnapshot, replaceRadioFavorites } from '@infra/radio/favorites';
 import { musicSheetStore } from '@infra/tauriBridge/bridges/data/musicSheetStore';
 import { CONTEXT_BRIDGE_KEY as PLUGIN_BRIDGE_KEY } from '@infra/pluginManager/common/constant';
 import type { IStarredSheetItem } from '@appTypes/infra/musicSheet';
 import {
+    COMPANION_MAX_ONLINE_PLAYLIST_ITEMS,
     makeLxEntry,
     makeOnlinePlaylistEntry,
     lxPayload,
-    onlinePlaylistKey,
     onlinePlaylistPayload,
+    isSupportedOnlinePlaylistSource,
     parseRadioItems,
     radioFields,
     type IOnlinePlaylistFields,
@@ -122,33 +124,72 @@ export async function readLocalOnlinePlaylistSection(): Promise<IParsedSection> 
  * 把合并后的公开在线歌单收藏写回 PC 星标列表。
  * 仅移除/更新本端可识别的在线歌单，未识别的平台星标条目保持原样。
  */
-export async function applyOnlinePlaylistEntries(entries: ISyncEntry[]): Promise<void> {
-    const targets = entries
-        .map((entry) => {
-            const payload = onlinePlaylistPayload(entry);
-            if (!payload) return null;
-            const canonical = makeOnlinePlaylistEntry(payload);
-            if (!canonical) return null;
-            return { key: canonical.key, fingerprint: canonical.fingerprint, payload };
-        })
-        .filter((target): target is NonNullable<typeof target> => target !== null);
-    const targetByKey = new Map(targets.map((target) => [target.key, target]));
+export async function applyOnlinePlaylistEntries(
+    entries: ISyncEntry[],
+    observedEntries?: ISyncEntry[],
+): Promise<void> {
+    const targetByKey = new Map<
+        string,
+        { key: string; fingerprint: string; payload: IOnlinePlaylistPayload }
+    >();
+    for (const entry of entries) {
+        const payload = onlinePlaylistPayload(entry);
+        if (!payload) continue;
+        const canonical = makeOnlinePlaylistEntry(payload);
+        if (canonical) {
+            targetByKey.set(canonical.key, {
+                key: canonical.key,
+                fingerprint: canonical.fingerprint,
+                payload,
+            });
+        }
+    }
+
     const current = await musicSheetStore.getStarredSheets();
-    const currentByKey = new Map<string, { item: IStarredSheetItem; fingerprint: string }>();
+    const currentByKey = new Map<
+        string,
+        { item: IStarredSheetItem; fingerprint: string; payload: IOnlinePlaylistPayload }
+    >();
     for (const item of current) {
         const entry = makeOnlinePlaylistEntry(starredSheetOnlineFields(item));
         if (!entry || currentByKey.has(entry.key)) continue;
-        currentByKey.set(entry.key, { item, fingerprint: entry.fingerprint });
+        const payload = onlinePlaylistPayload(entry);
+        if (payload) currentByKey.set(entry.key, { item, fingerprint: entry.fingerprint, payload });
     }
 
-    const removals: Array<{ platform: string; id: string }> = [];
+    if (observedEntries) {
+        const observedByKey = new Map(observedEntries.map((entry) => [entry.key, entry]));
+        // 保留 WebDAV 等待期间发生的本地添加、更新和取消收藏，避免旧合并快照回滚用户操作。
+        for (const key of observedByKey.keys()) {
+            if (!currentByKey.has(key)) targetByKey.delete(key);
+        }
+        for (const [key, existing] of currentByKey) {
+            const observed = observedByKey.get(key);
+            if (!observed || observed.fingerprint !== existing.fingerprint) {
+                const currentEntry = makeOnlinePlaylistEntry(existing.payload);
+                if (currentEntry) {
+                    targetByKey.set(key, {
+                        key,
+                        fingerprint: currentEntry.fingerprint,
+                        payload: existing.payload,
+                    });
+                }
+            }
+        }
+    }
+
+    if (targetByKey.size > COMPANION_MAX_ONLINE_PLAYLIST_ITEMS) {
+        throw new Error('要同步的条目超过数量限制，请减少后重试');
+    }
+
+    const removals: Array<{ key: string; platform: string; id: string }> = [];
     const upserts: IMusic.IMusicSheetItem[] = [];
     for (const [key, existing] of currentByKey) {
         if (!targetByKey.has(key)) {
-            removals.push({ platform: existing.item.platform, id: existing.item.id });
+            removals.push({ key, platform: existing.item.platform, id: existing.item.id });
         }
     }
-    for (const target of targets) {
+    for (const target of targetByKey.values()) {
         const existing = currentByKey.get(target.key);
         if (existing && existing.fingerprint === target.fingerprint) continue;
         upserts.push(onlinePlaylistSheet(target.payload));
@@ -175,8 +216,7 @@ export async function applyOnlinePlaylistEntries(entries: ISyncEntry[]): Promise
         if (!afterKeys.has(key)) throw new Error('在线歌单收藏写入失败');
     }
     for (const removal of removals) {
-        const key = onlinePlaylistKey(removal.platform, removal.id);
-        if (afterKeys.has(key)) throw new Error('在线歌单收藏删除失败');
+        if (afterKeys.has(removal.key)) throw new Error('在线歌单收藏删除失败');
     }
 }
 
@@ -187,6 +227,7 @@ export async function subscribeOnlinePlaylistChange(listener: () => void): Promi
 }
 
 interface IStarredSyncMarker {
+    sourceId?: unknown;
     subtitle?: unknown;
     bookmarkedAt?: unknown;
 }
@@ -206,8 +247,9 @@ function starredSheetOnlineFields(item: IStarredSheetItem): IOnlinePlaylistField
         marker && typeof marker.bookmarkedAt === 'number' && Number.isFinite(marker.bookmarkedAt)
             ? Math.max(0, Math.trunc(marker.bookmarkedAt))
             : undefined;
+    const sourceId = resolveOnlinePlaylistSourceId(item.platform, raw, marker?.sourceId);
     return {
-        sourceId: item.platform,
+        sourceId,
         playlistId: item.id,
         name: readText(item.title) || readText(raw.title),
         coverUrl: readText(item.artwork) || readText(raw.artwork) || undefined,
@@ -219,12 +261,14 @@ function starredSheetOnlineFields(item: IStarredSheetItem): IOnlinePlaylistField
 
 function onlinePlaylistSheet(payload: IOnlinePlaylistPayload): IMusic.IMusicSheetItem {
     const sheet: IMusic.IMusicSheetItem & {
-        __companionSync?: { subtitle: string; bookmarkedAt: number };
+        __companionSync?: { sourceId: string; subtitle: string; bookmarkedAt: number };
     } = {
         platform: payload.sourceId,
         id: payload.playlistId,
         title: payload.name,
+        lxSourceKey: payload.sourceId,
         __companionSync: {
+            sourceId: payload.sourceId,
             subtitle: payload.subtitle,
             bookmarkedAt: payload.bookmarkedAt,
         },
@@ -232,6 +276,21 @@ function onlinePlaylistSheet(payload: IOnlinePlaylistPayload): IMusic.IMusicShee
     if (payload.coverUrl) sheet.artwork = payload.coverUrl;
     if (payload.songCount !== undefined) sheet.worksNum = payload.songCount;
     return sheet;
+}
+
+function resolveOnlinePlaylistSourceId(
+    platform: string,
+    raw: Record<string, unknown>,
+    markerSourceId: unknown,
+): string {
+    const candidates = [readText(raw.lxSourceKey), readText(markerSourceId), readText(raw.platform), platform];
+    for (const candidate of candidates) {
+        if (isSupportedOnlinePlaylistSource(candidate)) return candidate;
+    }
+    for (const [sourceId, label] of Object.entries(PLATFORM_LABEL_MAP)) {
+        if (isSupportedOnlinePlaylistSource(sourceId) && label === platform) return sourceId;
+    }
+    return platform;
 }
 
 function readText(value: unknown): string {

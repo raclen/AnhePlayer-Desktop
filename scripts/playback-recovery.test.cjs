@@ -980,6 +980,16 @@ function trackPlayer({
         '@infra/downloadManager/renderer': { isDownloaded: () => false },
         '@infra/fsUtil/renderer': {},
         '@infra/neteaseAccount/renderer': { getMusicUrl: accountProvider },
+        'crypto-js': require('crypto-js'),
+        '@infra/kugouAccount/renderer': {
+            __esModule: true,
+            default: {
+                resolveStream: async () => {
+                    throw new Error('酷狗账号未登录');
+                },
+                resolveLyrics: async () => null,
+            },
+        },
         '@infra/tauriBridge/ipc': {},
         '@infra/appSync/renderer/main': {},
         '@infra/i18n/renderer': { t: (key) => key },
@@ -990,7 +1000,9 @@ function trackPlayer({
             },
         },
         '@renderer/common/repeatModeMap': {},
-        '@renderer/mainWindow/components/ui/Toast': { showToast: (key) => log('toast', key) },
+        '@renderer/mainWindow/components/ui/Toast': {
+            showToast: (key, options) => log('toast', key, options?.description),
+        },
         '../recentlyPlayed': { addToRecentlyPlayed: async (song) => history.push(song.id) },
         './audioController': {},
         './playQueue': {},
@@ -1433,7 +1445,7 @@ test('手动换源：同平台插件直接取流，按断点接播且不弹自�
         false,
     );
     media.go();
-    assert.equal(await switching, true);
+    assert.equal((await switching).ok, true);
     assert.equal(values.get('playbackSource').pluginHash, 'backup');
     assert.equal(values.get('playbackSource').manual, true);
     assert.equal(values.get('playbackSource').fallback, false);
@@ -1473,7 +1485,7 @@ test('手动换源：跨平台先匹配同名歌，再按目标歌曲 ID 取流'
         ],
     );
     media.go();
-    assert.equal(await switching, true);
+    assert.equal((await switching).ok, true);
     assert.equal(values.get('playbackSource').platform, 'kg');
     assert.equal(values.get('playbackSource').manual, true);
     assert.equal(
@@ -1497,7 +1509,10 @@ test('手动换源失败时保留原线路，不打断正在播放的音频', as
 
     const switching = player.setPlaybackSource('backup');
     await clock.advance(9_000);
-    assert.equal(await switching, false);
+    const switchResult = await switching;
+    assert.equal(switchResult.ok, false);
+    assert.equal(switchResult.reason, 'resolve-failed');
+    assert.equal(switchResult.failure?.code, 'network');
     assert.equal(media.source, original);
     assert.equal(values.get('playerState'), 1);
     assert.equal(values.get('playbackSource').pluginHash, 'primary');
@@ -1525,7 +1540,7 @@ test('手动换源选择自动后回到默认链路', async () => {
     const backToAuto = player.setPlaybackSource(null);
     await clock.advance(200);
     media.go();
-    assert.equal(await backToAuto, true);
+    assert.equal((await backToAuto).ok, true);
     assert.equal(values.get('playbackSource').pluginHash, 'primary');
     assert.equal(values.get('playbackSource').manual, false);
 });
@@ -1543,7 +1558,7 @@ test('已在该插件的线路上时只记录选中态，不重复取流', async
     await playing;
     trace.length = 0;
 
-    assert.equal(await player.setPlaybackSource('primary'), true);
+    assert.equal((await player.setPlaybackSource('primary')).ok, true);
     assert.equal(
         trace.some(([kind]) => kind === 'resolve'),
         false,
@@ -1635,7 +1650,9 @@ test('播放中故障会从原进度续播，切音质取流中的旧线路故�
     await clock.advance(200);
     media.fail({ kind: 'media-error', code: 3 });
     await clock.advance(300);
-    assert.equal(await changingQuality, false);
+    const cancelledQuality = await changingQuality;
+    assert.equal(cancelledQuality.ok, false);
+    assert.equal(cancelledQuality.reason, 'cancelled');
     assert.ok(trace.some(([event]) => event === 'quality-cancelled'));
     assert.deepEqual(
         trace.filter(([event]) => event === 'seek'),
@@ -1667,7 +1684,7 @@ test('仅本曲切换按断点接播，不改默认设置；下一首重新读�
     await clock.advance(200);
     assert.ok(trace.some(([type, seconds]) => type === 'seek' && seconds === 30));
     media.go();
-    assert.equal(await switchQuality, true);
+    assert.equal((await switchQuality).ok, true);
     assert.equal(values.get('trackQualityOverride'), 'super');
     assert.equal(values.get('playbackSource').resolvedQuality, 'super');
     assert.equal(config.get('playMusic.defaultQuality'), 'high');
@@ -1696,7 +1713,10 @@ test('手动指定音质拿到其他档位时不替换正在播放的线路', as
     media.go();
     await first;
     const original = media.source;
-    assert.equal(await player.setQuality('super'), false);
+    const qualityResult = await player.setQuality('super');
+    assert.equal(qualityResult.ok, false);
+    assert.equal(qualityResult.reason, 'quality-unavailable');
+    assert.equal(qualityResult.resolvedQuality, 'low');
     assert.equal(media.source, original);
     assert.equal(values.get('playerState'), PlayerState.Playing);
     assert.equal(values.get('trackQualityOverride'), null);
@@ -1713,7 +1733,7 @@ test('暂停时切换本曲音质不会自动出声，恢复后才公布线路',
     media.emit('timeUpdate', { currentTime: 27, duration: 180 });
     player.pause();
 
-    assert.equal(await player.setQuality('low'), true);
+    assert.equal((await player.setQuality('low')).ok, true);
     assert.equal(values.get('playerState'), PlayerState.Paused);
     assert.equal(values.get('playbackSource'), null);
     assert.equal(media.go, null);
@@ -2026,4 +2046,126 @@ test('指定输出仍存在时不重置设备或暂停', async () => {
     await pending;
     assert.deepEqual(outputs, []);
     assert.equal(pauses, 0);
+});
+
+test('加载播放任务进行中切换返回 busy 且不改动当前线路', async () => {
+    const { player, media, clock } = trackPlayer({
+        provider: async () => ({ url: 'https://fixture.invalid/original', quality: 'high' }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    const qualityBusy = await player.setQuality('low');
+    assert.equal(qualityBusy.ok, false);
+    assert.equal(qualityBusy.reason, 'busy');
+    const sourceBusy = await player.setPlaybackSource('backup');
+    assert.equal(sourceBusy.ok, false);
+    assert.equal(sourceBusy.reason, 'busy');
+    media.go();
+    await playing;
+});
+
+test('切换音质取流失败时返回脱敏失败原因并保留原线路', async () => {
+    let calls = 0;
+    const { player, media, clock, values, PlayerState } = trackPlayer({
+        provider: async () => {
+            calls++;
+            if (calls === 1) return { url: 'https://fixture.invalid/original', quality: 'high' };
+            throw new Error('http 503');
+        },
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    const original = media.source;
+    const result = await player.setQuality('super');
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'resolve-failed');
+    assert.equal(result.failure?.code, 'http-status');
+    assert.equal(result.failure?.status, 503);
+    assert.equal(media.source, original);
+    assert.equal(values.get('playerState'), PlayerState.Playing);
+});
+
+test('切换音质起播失败时回滚原线路并返回结构化结果', async () => {
+    const { player, media, clock, values, PlayerState } = trackPlayer({
+        provider: async ({ quality }) => ({
+            url: `https://fixture.invalid/${quality}`,
+            quality,
+        }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    const originalSource = media.source;
+    const originalPlayUntilProgress = media.playUntilProgress.bind(media);
+    let failNext = true;
+    media.playUntilProgress = (signal) => {
+        if (failNext) {
+            failNext = false;
+            return Promise.reject(new Error('http 503'));
+        }
+        return originalPlayUntilProgress(signal);
+    };
+    const switching = player.setQuality('super');
+    await clock.advance(200);
+    // 回滚重载原线路后重新等待进度确认。
+    media.go();
+    const result = await switching;
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'start-failed');
+    assert.equal(result.rollback, 'restored');
+    assert.equal(result.resolvedQuality, 'high');
+    assert.equal(values.get('playerState'), PlayerState.Playing);
+    assert.equal(values.get('playbackSource').resolvedQuality, 'high');
+    assert.equal(media.source.url, originalSource.url);
+});
+
+test('切换音质起播失败且原线路也无法恢复时暂停并返回 rollback-failed', async () => {
+    const { player, media, clock, values, PlayerState } = trackPlayer({
+        provider: async ({ quality }) => ({
+            url: `https://fixture.invalid/${quality}`,
+            quality,
+        }),
+    });
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await playing;
+    media.playUntilProgress = () => Promise.reject(new Error('http 503'));
+    const switching = player.setQuality('super');
+    await clock.advance(200);
+    const result = await switching;
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'rollback-failed');
+    assert.equal(result.rollback, 'paused');
+    assert.equal(values.get('playerState'), PlayerState.Paused);
+    assert.equal(values.get('playbackSource'), null);
+});
+
+test('自动换源沿用用户请求音质，实际降档时提示并记录请求/实际音质', async () => {
+    const seen = [];
+    const { player, media, clock, values, trace, config } = trackPlayer({
+        backupPlatform: 'kg',
+        provider: async (params) => {
+            seen.push({ hash: params.hash, quality: params.quality });
+            if (params.hash === 'primary') return null;
+            return { url: 'https://fixture.invalid/backup', quality: 'standard' };
+        },
+    });
+    config.set('playMusic.defaultQuality', 'super');
+    const playing = player.playIndex(0);
+    await clock.advance(100);
+    const backupCall = seen.find((call) => call.hash === 'backup');
+    assert.equal(backupCall?.quality, 'super');
+    media.go();
+    await playing;
+    assert.equal(values.get('playbackSource').requestedQuality, 'super');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'standard');
+    const fallbackToast = trace.find(
+        ([kind, key]) => kind === 'toast' && key === 'playback.source_fallback_toast',
+    );
+    assert.ok(fallbackToast);
+    assert.equal(fallbackToast[2], 'playback.source_quality_downgraded');
 });

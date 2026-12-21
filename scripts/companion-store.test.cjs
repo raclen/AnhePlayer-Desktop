@@ -38,6 +38,26 @@ function loadSync() {
     return loadSource(path, {}, new Map());
 }
 
+test('洛雪歌单返回值保留规范平台代码而不改动歌曲搜索', () => {
+    const mediaUtil = loadSource(resolve(src, 'infra/pluginManager/common/mediaUtil.ts'), {}, new Map());
+    const sheets = mediaUtil.attachLxSourceKeyToSheetResult(
+        'search',
+        ['关键词', 1, 'sheet'],
+        { isEnd: true, data: [{ platform: '网易云音乐', id: '123', title: '歌单' }] },
+        'wy',
+    );
+    assert.equal(sheets.data[0].platform, '网易云音乐');
+    assert.equal(sheets.data[0].lxSourceKey, 'wy');
+
+    const songs = mediaUtil.attachLxSourceKeyToSheetResult(
+        'search',
+        ['关键词', 1, 'music'],
+        { isEnd: true, data: [{ platform: '网易云音乐', id: '456', title: '歌曲' }] },
+        'wy',
+    );
+    assert.equal(songs.data[0].lxSourceKey, undefined);
+});
+
 function createStoreHarness(
     t,
     {
@@ -371,16 +391,78 @@ test('在线歌单超过数量上限时中止同步', async (t) => {
     assert.equal(harness.storage.size, 0);
 });
 
+test('拒绝超限的远端在线歌单与超限并集，且有界清洗元数据', async (t) => {
+    const sync = loadSync();
+    assert.equal(
+        sync.makeOnlinePlaylistEntry({
+            sourceId: 'wy',
+            playlistId: 'x'.repeat(257),
+            name: '无效 ID',
+            subtitle: '',
+            bookmarkedAt: 1,
+        }),
+        null,
+    );
+    const longName = sync.makeOnlinePlaylistEntry({
+        sourceId: 'wy',
+        playlistId: '1',
+        name: '歌'.repeat(200),
+        subtitle: '描述'.repeat(100),
+        bookmarkedAt: 1,
+    });
+    assert.equal(longName.value.name.length, 160);
+    assert.equal(longName.value.subtitle.length, 120);
+
+    const makeEntry = (sourceId, playlistId) => ({
+        sourceId,
+        playlistId: String(playlistId),
+        name: `歌单${playlistId}`,
+        subtitle: '',
+        bookmarkedAt: 1,
+    });
+    const remoteOverflow = Array.from({ length: 501 }, (_, i) => makeEntry('wy', i + 1));
+    const remoteRaw = JSON.stringify({
+        version: 1,
+        sections: { domesticRadio: { items: [] }, onlinePlaylists: { items: remoteOverflow } },
+    });
+    const remoteHarness = createStoreHarness(t, {
+        server: { '/AnhePlayer/AnhePlayerSyncData.json': remoteRaw },
+        syncOnline: true,
+    });
+    const remoteResult = await remoteHarness.backupStore.syncWebDAV();
+    assert.equal(remoteResult.success, false);
+    assert.match(remoteResult.error, /远程同步条目超过数量限制/);
+    assert.equal(remoteHarness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'], remoteRaw);
+
+    const local = Array.from({ length: 300 }, (_, i) => makeEntry('tx', i + 1));
+    const remote = Array.from({ length: 300 }, (_, i) => makeEntry('wy', i + 1001));
+    const unionRaw = JSON.stringify({
+        version: 1,
+        sections: { domesticRadio: { items: [] }, onlinePlaylists: { items: remote } },
+    });
+    const unionHarness = createStoreHarness(t, {
+        server: { '/AnhePlayer/AnhePlayerSyncData.json': unionRaw },
+        online: local,
+        syncOnline: true,
+    });
+    const unionResult = await unionHarness.backupStore.syncWebDAV();
+    assert.equal(unionResult.success, false);
+    assert.match(unionResult.error, /合并后的同步条目超过数量限制/);
+    assert.equal(unionHarness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'], unionRaw);
+    assert.equal(unionHarness.getOnline().length, 300);
+});
+
 test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返一致', async () => {
     const sync = loadSync();
     let starred = [
         {
-            platform: 'wy',
+            platform: '网易云音乐',
             id: '123',
             title: '网易歌单',
             artwork: 'https://example.com/a.jpg',
             raw: JSON.stringify({
-                platform: 'wy',
+                platform: '网易云音乐',
+                lxSourceKey: 'wy',
                 id: '123',
                 title: '网易歌单',
                 artwork: 'https://example.com/a.jpg',
@@ -394,12 +476,12 @@ test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返�
             starredAt: 1000,
         },
         {
-            platform: 'tx',
+            platform: 'QQ音乐',
             id: '456',
             title: 'QQ 歌单',
             artwork: null,
             raw: JSON.stringify({
-                platform: 'tx',
+                platform: 'QQ音乐',
                 id: '456',
                 title: 'QQ 歌单',
                 description: '每周更新',
@@ -518,6 +600,7 @@ test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返�
     assert.equal(addedRaw.musicList, undefined);
     assert.equal(addedRaw.cookie, undefined);
     assert.deepEqual(addedRaw.__companionSync, {
+        sourceId: 'kg',
         subtitle: '创建者：安卓',
         bookmarkedAt: 500,
     });
@@ -546,6 +629,25 @@ test('PC 星标在线歌单可导入收藏元信息并与 Android 字段往返�
         starred.some((item) => item.platform === 'mg' && item.id === '111'),
         true,
     );
+
+    const observedBeforeConcurrentChange = await dataModule.readLocalOnlinePlaylistSection();
+    starred = starred.filter((item) => !(item.platform === '网易云音乐' && item.id === '123'));
+    starred.push({
+        platform: 'kw',
+        id: '88',
+        title: '同步期间新收藏',
+        artwork: null,
+        raw: JSON.stringify({ platform: 'kw', lxSourceKey: 'kw', id: '88', title: '同步期间新收藏' }),
+        sortOrder: 0,
+        starredAt: 5000,
+    });
+    await dataModule.applyOnlinePlaylistEntries(
+        observedBeforeConcurrentChange.entries,
+        observedBeforeConcurrentChange.entries,
+    );
+    const afterConcurrentChange = await dataModule.readLocalOnlinePlaylistSection();
+    assert.equal(afterConcurrentChange.entries.some((entry) => entry.key === 'wy:123'), false);
+    assert.equal(afterConcurrentChange.entries.some((entry) => entry.key === 'kw:88'), true);
 });
 
 test('收藏读取失败时不推送删除，也不推进同步基线', async (t) => {

@@ -72,6 +72,37 @@ export function resetMediaItems<T extends Partial<IMedia.IMediaBase>>(
     return items.map((item) => resetMediaItem(item, platform)).filter(Boolean) as T[];
 }
 
+/** 保留洛雪来源代码，避免歌单同步把插件展示名误当作目录标识。 */
+export function attachLxSourceKeyToSheetResult(
+    method: string,
+    args: any[],
+    result: any,
+    lxSourceKey?: string,
+): any {
+    if (!lxSourceKey || !result) return result;
+    const attach = (sheet: any) =>
+        sheet && typeof sheet === 'object' && !Array.isArray(sheet)
+            ? { ...sheet, lxSourceKey }
+            : sheet;
+    const attachList = (items: unknown) =>
+        Array.isArray(items) ? items.map(attach) : items;
+
+    if (method === 'search' && args[2] === 'sheet' && Array.isArray(result.data)) {
+        return { ...result, data: attachList(result.data) };
+    }
+    if (method === 'getRecommendSheetsByTag' && Array.isArray(result.data)) {
+        return { ...result, data: attachList(result.data) };
+    }
+    if (method === 'getTopLists' && Array.isArray(result)) return result.map(attach);
+    if (method === 'getMusicSheetInfo' && result.sheetItem) {
+        return { ...result, sheetItem: attach(result.sheetItem) };
+    }
+    if (method === 'getTopListDetail' && result.topListItem) {
+        return { ...result, topListItem: attach(result.topListItem) };
+    }
+    return result;
+}
+
 /**
  * 清洗媒体项输入：删除所有 $-前缀内部字段，避免将内部状态传递给插件。
  * 返回浅拷贝，不修改原对象。

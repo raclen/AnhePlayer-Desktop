@@ -616,6 +616,12 @@ class BackupStore {
         return sections;
     }
 
+    private companionSectionLimit(section: CompanionSectionKey): number {
+        if (section === 'domesticRadio') return COMPANION_MAX_RADIO_ITEMS;
+        if (section === 'onlinePlaylists') return COMPANION_MAX_ONLINE_PLAYLIST_ITEMS;
+        return COMPANION_MAX_LX_SOURCE_ITEMS;
+    }
+
     private async readCompanionSection(section: CompanionSectionKey): Promise<IParsedSection> {
         const parsed =
             section === 'domesticRadio'
@@ -623,13 +629,7 @@ class BackupStore {
                 : section === 'onlinePlaylists'
                   ? await readLocalOnlinePlaylistSection()
                   : await readLocalLxSection();
-        const limit =
-            section === 'domesticRadio'
-                ? COMPANION_MAX_RADIO_ITEMS
-                : section === 'onlinePlaylists'
-                  ? COMPANION_MAX_ONLINE_PLAYLIST_ITEMS
-                  : COMPANION_MAX_LX_SOURCE_ITEMS;
-        if (parsed.entries.length > limit)
+        if (parsed.entries.length > this.companionSectionLimit(section))
             throw new Error('要同步的条目超过数量限制，请减少后重试');
         return parsed;
     }
@@ -640,17 +640,27 @@ class BackupStore {
     ): IParsedSection | null {
         const items = sectionItems(document, section);
         if (items === undefined) return null;
-        if (section === 'domesticRadio') return parseRadioItems(items, isDomesticRadioId);
-        if (section === 'onlinePlaylists') return parseOnlinePlaylistItems(items);
-        return parseLxItems(items);
+        const limit = this.companionSectionLimit(section);
+        if (items.length > limit) throw new Error('远程同步条目超过数量限制，请减少后重试');
+        const parsed =
+            section === 'domesticRadio'
+                ? parseRadioItems(items, isDomesticRadioId)
+                : section === 'onlinePlaylists'
+                  ? parseOnlinePlaylistItems(items)
+                  : parseLxItems(items);
+        if (parsed.entries.length > limit)
+            throw new Error('远程同步条目超过数量限制，请减少后重试');
+        return parsed;
     }
 
     private async applyCompanionEntries(
         section: CompanionSectionKey,
         entries: ISyncEntry[],
+        observedEntries?: ISyncEntry[],
     ): Promise<void> {
         if (section === 'domesticRadio') await applyRadioEntries(entries);
-        else if (section === 'onlinePlaylists') await applyOnlinePlaylistEntries(entries);
+        else if (section === 'onlinePlaylists')
+            await applyOnlinePlaylistEntries(entries, observedEntries);
         else await applyLxEntries(entries);
     }
 
@@ -696,7 +706,10 @@ class BackupStore {
         let document = remoteDocument ?? emptyCompanionDocument();
         const nextBases: Record<string, Record<string, string>> = { ...previousBases };
         const replacements: Partial<Record<CompanionSectionKey, Record<string, unknown>[]>> = {};
-        const localToApply = new Map<CompanionSectionKey, ISyncEntry[]>();
+        const localToApply = new Map<
+            CompanionSectionKey,
+            { entries: ISyncEntry[]; observedEntries: ISyncEntry[] }
+        >();
         let conflicts = 0;
         let radioCount = 0;
         let onlinePlaylistsCount = 0;
@@ -720,10 +733,15 @@ class BackupStore {
                 passthrough = remote.passthrough;
                 conflicts += outcome.conflicts;
             }
+            if (merged.length > this.companionSectionLimit(section)) {
+                throw new Error('合并后的同步条目超过数量限制，请减少后重试');
+            }
             if (section === 'domesticRadio') radioCount = merged.length;
             else if (section === 'onlinePlaylists') onlinePlaylistsCount = merged.length;
             else lxSourcesCount = merged.length;
-            if (!equalFingerprints(local.entries, merged)) localToApply.set(section, merged);
+            if (!equalFingerprints(local.entries, merged)) {
+                localToApply.set(section, { entries: merged, observedEntries: local.entries });
+            }
             if (!remote || !equalFingerprints(remote.entries, merged)) {
                 replacements[section] = itemsFromEntries(merged, passthrough);
                 remoteChanged = true;
@@ -735,8 +753,12 @@ class BackupStore {
             document = withSections(document, replacements);
             await this.putCompanionDocument(creds, document);
         }
-        for (const [section, entries] of localToApply) {
-            await this.applyCompanionEntries(section, entries);
+        for (const [section, pending] of localToApply) {
+            await this.applyCompanionEntries(
+                section,
+                pending.entries,
+                pending.observedEntries,
+            );
         }
         const direction: WebDavSyncDirection =
             localToApply.size && remoteChanged

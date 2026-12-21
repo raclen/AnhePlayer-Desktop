@@ -148,7 +148,7 @@ jobs:
                   tagName: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
                   releaseName: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && format('AnhePlayer {0}', github.ref_name) || '' }}
                   releaseBody: ${{ steps.release_notes.outputs.updater_notes }}
-                  # 安装包、签名和清单全部校验成功后，再由最后一步公开。
+                  # CI 验证与上传结束后仍保留草稿；由维护者核对产物后手动公开。
                   releaseDraft: true
                   prerelease: false
                   # tauri-action 的有效输入名为 includeUpdaterJson（默认 true），

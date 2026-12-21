@@ -108,6 +108,7 @@ function createPluginManagerBackend() {
             },
             '../common/constant': { CONTEXT_BRIDGE_KEY: '@infra/plugin-manager' },
             '../common/mediaUtil': { matchesPluginPlatform: () => false },
+            '../common/lxFailureText': { formatLxFailureMessage: () => undefined },
             '../common/sortByOrder': { sortByPluginOrder: (plugins) => plugins },
             '../common/lxRuntime': {
                 describeLxFailure: () => ({ code: 'script-error' }),

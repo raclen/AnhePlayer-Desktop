@@ -12,6 +12,7 @@ use commands::{
     global_context::*,
     global_shortcut::{self, *},
     http_proxy::*,
+    kugou::*,
     local_meta::*,
     lyric_window::{self, sync_lyric_window, LyricWindowState},
     netease::*,
@@ -305,6 +306,10 @@ pub fn run() {
             qq_recommendations,
             qq_playlists,
             qq_playlist_songs,
+            // 酷狗概念版账号（会话加密存储）
+            kugou_session_read,
+            kugou_session_write,
+            kugou_session_clear,
             // 汽水音乐账号（车机扫码与只读歌单）
             commands::qishui::qishui_session,
             commands::qishui::qishui_login_create_qr,

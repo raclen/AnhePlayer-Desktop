@@ -24,10 +24,16 @@ export type StartupPage =
     | 'toplist'
     | 'recommend-sheets'
     | 'netease-recommend'
+    | 'kugou-music'
     | 'radio';
 
 /** 可隐藏的侧边栏入口，取值与路由段常量保持一致 */
-export type HiddenNavItem = 'netease-recommend' | 'radio' | 'qq-music' | 'qishui-music';
+export type HiddenNavItem =
+    | 'netease-recommend'
+    | 'radio'
+    | 'qq-music'
+    | 'kugou-music'
+    | 'qishui-music';
 
 interface _IAppConfig {
     '$schema-version': number;
@@ -109,6 +115,10 @@ interface _IAppConfig {
     'download.concurrency': number;
     /** 下载文件名格式 */
     'download.filenameFormat': 'title-artist' | 'artist-title';
+    /** 酷狗概念版上次下载选择的洛雪音源 hash */
+    'kugou.lxDownloadSourceHash': string;
+    /** 酷狗概念版上次下载选择的音质 */
+    'kugou.lxDownloadQuality': IMusic.IQualityKey | '';
 
     /** 是否自动升级插件 */
     'plugin.autoUpdatePlugin': boolean;
@@ -132,8 +142,10 @@ interface _IAppConfig {
     'customize.startupPage': StartupPage;
     /** 定制：侧边栏「在线」分组中需要隐藏的入口 */
     'customize.hiddenNavItems': HiddenNavItem[];
-    /** 定制：是否已完成「QQ / 汽水默认隐藏」的一次性偏好升级 */
+    /** 定制：是否已完成初始第三方入口默认隐藏的一次性偏好升级 */
     'customize.hiddenNavDefaultsApplied': boolean;
+    /** 定制：是否已完成「酷狗概念版入口默认隐藏」的一次性偏好升级 */
+    'customize.hiddenKugouNavApplied': boolean;
     /** 定制：是否已完成「汽水入口默认隐藏」的一次性偏好升级 */
     'customize.hiddenQishuiNavApplied': boolean;
     /** 定制：关闭全站模糊（性能模式），移除 backdrop-filter 合成层并归零 blur token */

@@ -27,7 +27,11 @@ import { CONTEXT_BRIDGE_KEY as META_KEY } from '@infra/mediaMeta/common/constant
 import { CONTEXT_BRIDGE_KEY as SHEET_KEY } from '@infra/musicSheet/common/constant';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { methodNormalizers } from '@infra/pluginManager/main/normalizer';
-import { canReuseMusicId, matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
+import {
+    attachLxSourceKeyToSheetResult,
+    canReuseMusicId,
+    matchesPluginPlatform,
+} from '@infra/pluginManager/common/mediaUtil';
 import {
     getMediaSourceAdapter,
     type IGetMediaSourceAdapterParams,
@@ -687,6 +691,7 @@ class TauriPluginManagerService {
         if (normalizer?.afterCall) {
             result = normalizer.afterCall(result, pluginPlatform, args);
         }
+        result = attachLxSourceKeyToSheetResult(method, args, result, loaded.delegate.lxSourceKey);
 
         return result;
     }

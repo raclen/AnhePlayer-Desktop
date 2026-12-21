@@ -86,6 +86,7 @@ function createHarness(
         'backup.webdav.password': 'unused',
         'backup.webdav.syncSongs': false,
         'backup.webdav.syncRadio': true,
+        'backup.webdav.syncOnlinePlaylists': false,
         'backup.webdav.syncLxSources': false,
     };
     const previousWindow = globalThis.window;

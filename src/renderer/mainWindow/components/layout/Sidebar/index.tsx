@@ -21,6 +21,7 @@ import {
     Podcast,
     Import as ImportIcon,
     Music2,
+    ListMusic,
     AudioLines,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -140,6 +141,15 @@ export default function Sidebar() {
                             route={RoutePaths.QqMusic}
                             icon={Music2}
                             text={t('qq.nav_title')}
+                            activeSegment={activeSegment}
+                            navigate={navigate}
+                        />
+                    )}
+                    {!hiddenNavSet.has(RoutePaths.KugouMusic) && (
+                        <NavItem
+                            route={RoutePaths.KugouMusic}
+                            icon={ListMusic}
+                            text={t('kugou.nav_title')}
                             activeSegment={activeSegment}
                             navigate={navigate}
                         />

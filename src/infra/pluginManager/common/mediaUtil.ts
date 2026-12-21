@@ -5,9 +5,23 @@
  * 在 bridge runtime 和 renderer 代码中均可使用。
  */
 
+/** 汽水音乐在社区脚本中存在 qs / qishui 两种来源键，二者是同一目录。 */
+export function normalizeLxSourceKey(sourceKey?: string): string {
+    return sourceKey === 'qishui' ? 'qs' : (sourceKey ?? '');
+}
+
+function sameCatalogSource(first?: string, second?: string): boolean {
+    if (!first || !second) return false;
+    return normalizeLxSourceKey(first) === normalizeLxSourceKey(second);
+}
+
 /** 洛雪文件只记录平台代码；同一平台在不同脚本里可以有不同的显示名。 */
 export function matchesPluginPlatform(plugin: IPlugin.IPluginDelegate, platform: string): boolean {
-    return plugin.platform === platform || plugin.lxSourceKey === platform;
+    return (
+        plugin.platform === platform ||
+        plugin.lxSourceKey === platform ||
+        (!!plugin.lxSourceKey && sameCatalogSource(plugin.lxSourceKey, platform))
+    );
 }
 
 /** 只有同一目录可共用歌曲 ID；显示名相似不代表平台标识相同。 */
@@ -17,7 +31,7 @@ export function canReuseMusicId(
     original?: IPlugin.IPluginDelegate,
 ): boolean {
     if (original?.lxSourceKey && target.lxSourceKey) {
-        return original.lxSourceKey === target.lxSourceKey;
+        return sameCatalogSource(original.lxSourceKey, target.lxSourceKey);
     }
     return matchesPluginPlatform(target, platform);
 }

@@ -210,6 +210,7 @@ pub fn run() {
         .manage(LyricWindowState::default())
         .manage(commands::netease::NeteaseState::default())
         .manage(commands::qq::QqState::default())
+        .manage(commands::qishui::QishuiState::default())
         .invoke_handler(tauri::generate_handler![
             // Global Context
             global_context_get,
@@ -309,6 +310,16 @@ pub fn run() {
             kugou_session_read,
             kugou_session_write,
             kugou_session_clear,
+            // 汽水音乐账号（车机扫码 / 手机号登录与只读歌单）
+            commands::qishui::qishui_session,
+            commands::qishui::qishui_login_create_qr,
+            commands::qishui::qishui_login_check_qr,
+            commands::qishui::qishui_login_complete,
+            commands::qishui::qishui_send_sms,
+            commands::qishui::qishui_login_sms,
+            commands::qishui::qishui_logout,
+            commands::qishui::qishui_playlists,
+            commands::qishui::qishui_playlist_tracks,
         ])
         .setup(|app| {
             app.manage(wma::WmaState::new(app.path().app_cache_dir()?.join("wma")));

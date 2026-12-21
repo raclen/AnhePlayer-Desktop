@@ -56,6 +56,9 @@ const defaultAppConfig: IAppConfig = {
     // 第三方音乐账号入口默认隐藏；网易云与电台保持原有默认可见
     'customize.hiddenNavItems': ['qq-music', 'kugou-music', 'qishui-music'],
     'customize.hiddenNavDefaultsApplied': false,
+    // 分批上线的账号入口分别迁移，兼容已经完成旧版默认入口升级的用户
+    'customize.hiddenKugouNavApplied': false,
+    'customize.hiddenQishuiNavApplied': false,
     // 默认保留模糊观感；开启后走 global.scss 的 :root.no-blur 降级
     'customize.reduceBlur': false,
     // 默认直连；用户可在设置 → 网络里手动填写 HTTP 代理

@@ -142,8 +142,12 @@ interface _IAppConfig {
     'customize.startupPage': StartupPage;
     /** 定制：侧边栏「在线」分组中需要隐藏的入口 */
     'customize.hiddenNavItems': HiddenNavItem[];
-    /** 定制：是否已完成「QQ / 汽水默认隐藏」的一次性偏好升级 */
+    /** 定制：是否已完成初始第三方入口默认隐藏的一次性偏好升级 */
     'customize.hiddenNavDefaultsApplied': boolean;
+    /** 定制：是否已完成「酷狗概念版入口默认隐藏」的一次性偏好升级 */
+    'customize.hiddenKugouNavApplied': boolean;
+    /** 定制：是否已完成「汽水入口默认隐藏」的一次性偏好升级 */
+    'customize.hiddenQishuiNavApplied': boolean;
     /** 定制：关闭全站模糊（性能模式），移除 backdrop-filter 合成层并归零 blur token */
     'customize.reduceBlur': boolean;
 

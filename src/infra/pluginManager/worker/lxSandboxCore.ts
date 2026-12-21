@@ -666,6 +666,23 @@ function buildLxMusicInfo(
         info.songId ??= meta.id;
         info.strMediaMid ??= info.file?.media_mid ?? info.media_mid ?? meta.strMediaMid;
         info.albumMid ??= meta.albumMid;
+    } else if (sourceKey === 'qs' || sourceKey === 'qishui') {
+        // 汽水扩展保留原 track 合约：脚本读取原始数字歌曲 ID（字符串），不能用内部 qs_ 前缀 ID。
+        // 只恢复目录字段，player_info 等播放凭据不会进入队列或脚本入参。
+        const rawId = raw.id != null ? String(raw.id) : '';
+        const originalId = rawId || String(info.songmid ?? info.songId ?? info.id ?? '');
+        const originalTrackId = originalId.startsWith('qs_')
+            ? originalId.slice(3)
+            : originalId;
+        if (originalTrackId) {
+            info.id = originalTrackId;
+            info.songId = originalTrackId;
+            info.songmid = originalTrackId;
+        }
+        info.raw = {
+            ...raw,
+            ...(originalTrackId ? { id: originalTrackId } : {}),
+        };
     } else {
         info.songmid ??= fallbackId;
     }
@@ -1081,6 +1098,9 @@ function mapKugouSongInfo(item: any, platform: string): IMusic.IMusicItem {
         duration: normalizeDurationSeconds(item.duration ?? item.timelength),
         raw: item,
         hash: item.hash ?? item.HASH,
+        songmid: item.songmid ?? item.song_id ?? item.audio_id,
+        albumId: item.album_id ?? item.albumid,
+        albumAudioId: item.album_audio_id ?? item.audio_id,
     };
 }
 

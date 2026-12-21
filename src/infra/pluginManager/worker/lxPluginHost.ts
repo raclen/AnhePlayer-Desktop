@@ -302,7 +302,11 @@ export class LxPluginHost {
         // 汽水搜索的鉴权和分页歌单要发多次请求；不要把取流的等待上限套到这些目录功能上。
         const longOperation =
             (method === 'search' &&
-                this.delegates.some((d) => d.platform === platform && d.lxSourceKey === 'qs')) ||
+                this.delegates.some(
+                    (d) =>
+                        d.platform === platform &&
+                        (d.lxSourceKey === 'qs' || d.lxSourceKey === 'qishui'),
+                )) ||
             method === 'importMusicSheet' ||
             method === 'getMusicSheetInfo';
         const cap =

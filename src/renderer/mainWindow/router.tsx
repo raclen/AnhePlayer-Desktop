@@ -9,6 +9,7 @@ import ToplistDetailPage from './pages/ToplistDetailPage';
 import RecommendSheetsPage from './pages/RecommendSheetsPage';
 import NeteaseRecommendPage from './pages/NeteaseRecommendPage';
 import QqMusicPage from './pages/QqMusicPage';
+import QishuiMusicPage from './pages/QishuiMusicPage';
 import LocalSheetPage from './pages/LocalSheetPage';
 import SheetPage from './pages/SheetPage';
 import AlbumPage from './pages/AlbumPage';
@@ -72,9 +73,9 @@ const router = createHashRouter([
                     })),
             },
             {
-                // 旧链接（含子路径）也不能打开汽水账号专区；公开搜索与播放独立保留。
+                // 汽水账号页内部自行处理歌单详情子视图；未知子路径仍可回到账号首页。
                 path: `${RoutePaths.QishuiMusic}/*`,
-                Component: StartupPageRedirect,
+                Component: QishuiMusicPage,
             },
             {
                 path: RoutePaths.Radio,

@@ -232,6 +232,7 @@ export class KugouConceptService {
     private devicePromise: Promise<void> | null = null;
     private renewalPromise: Promise<void> | null = null;
     private claimPromise: Promise<KugouClaimStatus> | null = null;
+    private sessionWriteQueue: Promise<void> = Promise.resolve();
 
     constructor(deps: IKugouServiceDeps) {
         this.sessionStore = deps.sessionStore;
@@ -339,7 +340,7 @@ export class KugouConceptService {
             try {
                 const saved = await this.sessionStore.read();
                 this.session = normalizeSession(saved);
-                await this.sessionStore.write(this.session);
+                await this.writeSession(this.session);
                 this.version += 1;
                 this.publishSession();
                 if (isSessionLoggedIn(this.session)) {
@@ -404,7 +405,7 @@ export class KugouConceptService {
     }
 
     private async save(next: IKugouSession): Promise<void> {
-        await this.sessionStore.write(next);
+        await this.writeSession(next);
         this.session = next;
         this.version += 1;
         this.publishSession();
@@ -664,7 +665,7 @@ export class KugouConceptService {
         });
         this.persistClaimRecord();
         try {
-            await this.sessionStore.write(next);
+            await this.writeSession(next);
         } catch {
             // 过期状态保存失败不阻止界面提示重新登录。
         }
@@ -824,10 +825,11 @@ export class KugouConceptService {
             const profile = obj(profileResponse, 'data');
             const name = text(profile, 'nickname', 'nick_name', 'username') || current.nickname;
             try {
-                await this.sessionStore.write({ ...current, nickname: name });
+                await this.writeSession({ ...current, nickname: name });
             } catch {
                 // 昵称缓存失败不影响本次账号刷新。
             }
+            this.checkVersion(expected);
             this.session = { ...this.session, nickname: name };
             this.setState({ status: 'SIGNED_IN', nickname: name, error: null });
             try {
@@ -913,6 +915,12 @@ export class KugouConceptService {
 
     public getPlaybackQuality(): KugouPlaybackQuality {
         return normalizeQuality(this.prefs.get('playback_quality'));
+    }
+
+    private writeSession(session: IKugouSession): Promise<void> {
+        const write = this.sessionWriteQueue.then(() => this.sessionStore.write(session));
+        this.sessionWriteQueue = write.catch(() => {});
+        return write;
     }
 
     public getServerTimeConfirmed(): boolean {

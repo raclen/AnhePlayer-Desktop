@@ -9,6 +9,29 @@ use std::path::PathBuf;
 
 const MAGIC: &[u8; 4] = b"AKS1";
 
+fn write_session_file(path: &std::path::Path, payload: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|_| "酷狗账号保存失败".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| "酷狗账号保存失败".to_string())?;
+    }
+    file.write_all(payload)
+        .map_err(|_| "酷狗账号保存失败".to_string())
+}
+
 fn session_file_path() -> PathBuf {
     let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("AnhePlayer");
@@ -192,15 +215,10 @@ pub fn kugou_session_write(session: Value) -> Result<(), String> {
     payload.extend_from_slice(&protected);
     let path = session_file_path();
     let tmp = path.with_extension("bin.tmp");
-    fs::write(&tmp, &payload).map_err(|_| "酷狗账号保存失败".to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
+    write_session_file(&tmp, &payload)?;
     if fs::rename(&tmp, &path).is_err() {
         let _ = fs::remove_file(&tmp);
-        fs::write(&path, &payload).map_err(|_| "酷狗账号保存失败".to_string())?;
+        write_session_file(&path, &payload)?;
     }
     Ok(())
 }

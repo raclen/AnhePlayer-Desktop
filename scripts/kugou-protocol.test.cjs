@@ -1160,6 +1160,83 @@ test('领取结果在重启后可恢复且重新检查不主动提交领取', as
     assert.equal(persisted.trigger, 'check');
 });
 
+test('账号资料刷新与登出并发时，旧会话写入不会覆盖登出结果', async () => {
+    const saved = {
+        guid: 'refresh-race-installation',
+        dfid: 'refresh-race-dfid',
+        userId: 'u-refresh-race',
+        token: 'token-refresh-race',
+        t1: 't1-refresh-race',
+        nickname: '旧昵称',
+        vipType: '0',
+        vipToken: '',
+        renewedAt: Date.now(),
+        accountScope: 'refresh-race-scope',
+        accountExpired: false,
+    };
+    let signalProfileWriteStarted;
+    const profileWriteStarted = new Promise((resolve) => {
+        signalProfileWriteStarted = resolve;
+    });
+    let releaseProfileWrite;
+    const profileWriteGate = new Promise((resolve) => {
+        releaseProfileWrite = resolve;
+    });
+    const writes = [];
+    const store = { value: saved };
+    const service = new serviceLib.KugouConceptService({
+        transport: async (request) => {
+            const pathname = new URL(request.url).pathname;
+            if (pathname === '/v3/get_my_info') {
+                return response({ status: 1, data: { nickname: '新昵称' } });
+            }
+            if (pathname === '/v1/get_union_vip') {
+                return response({ status: 1, data: { busi_vip: [] } });
+            }
+            throw new Error(`unexpected ${pathname}`);
+        },
+        sessionStore: {
+            async read() {
+                return store.value;
+            },
+            async write(session) {
+                if (session.userId === saved.userId && session.nickname === '新昵称') {
+                    signalProfileWriteStarted();
+                    await profileWriteGate;
+                }
+                store.value = { ...session };
+                writes.push({ ...session });
+            },
+            async clear() {
+                store.value = null;
+            },
+        },
+        preferenceStore: {
+            get(key) {
+                return key === 'auto_claim' ? '0' : null;
+            },
+            set() {},
+        },
+        device: 'refresh-race-device',
+    });
+
+    await service.initialize();
+    await Promise.race([
+        profileWriteStarted,
+        new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('profile write timeout')), 1000),
+        ),
+    ]);
+    const logout = service.logout();
+    releaseProfileWrite();
+    await logout;
+
+    assert.equal(service.getState().status, 'SIGNED_OUT');
+    assert.equal(store.value.userId, '0');
+    assert.equal(store.value.token, '');
+    assert.equal(writes.at(-1).userId, '0');
+});
+
 test('已有登录会话恢复初始化不因资料刷新等待自身而死锁', async () => {
     const requests = [];
     const saved = {

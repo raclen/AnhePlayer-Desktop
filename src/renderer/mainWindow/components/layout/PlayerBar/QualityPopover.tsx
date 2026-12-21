@@ -186,15 +186,14 @@ const QualityPopover = memo(function QualityPopover() {
                 ? currentCandidate.hash
                 : null;
 
-    // 自动换源/回滚切换了实际插件后，清除已过期的手动来源标记，让选中态跟随真实线路。
+    // 实际线路离开手动选中的插件后，清除过期标记；解析中的空来源暂时保留选择。
     useEffect(() => {
         setChosenSource((value) => {
-            if (typeof value !== 'string' || !playingPluginHash || value === playingPluginHash) {
-                return value;
-            }
+            if (typeof value !== 'string' || source == null) return value;
+            if (source.provider === 'plugin' && value === source.pluginHash) return value;
             return undefined;
         });
-    }, [playingPluginHash]);
+    }, [source]);
     const selectedSourceHash: string | null =
         chosenSource === undefined
             ? defaultSourceSelection

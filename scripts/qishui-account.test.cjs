@@ -80,7 +80,11 @@ test('汽水二维码登录按协议创建、轮询并兑换，授权码只兑�
     const bridge = accountBridge(async (command, args) => {
         calls.push({ command, args });
         if (command === qishuiConstants.QISHUI_COMMANDS.createQr) {
-            return { token: 'qr-token', scanUrl: 'https://open.douyin.com/qr', expiresAt: Date.now() + 60000 };
+            return {
+                token: 'qr-token',
+                scanUrl: 'https://open.douyin.com/qr',
+                expiresAt: Date.now() + 60000,
+            };
         }
         if (command === qishuiConstants.QISHUI_COMMANDS.checkQr) {
             checks++;
@@ -203,7 +207,14 @@ test('汽水歌单详情返回归一化曲目、游标与原始数字 ID', async
                         artists: [{ id: 'a1', name: '歌手' }],
                         album: { id: 'al1', name: '专辑' },
                         vid: 'v123',
-                        bit_rates: [{ br: 320000, size: 8000000, quality: 'higher', url: 'https://secret.example/audio' }],
+                        bit_rates: [
+                            {
+                                br: 320000,
+                                size: 8000000,
+                                quality: 'higher',
+                                url: 'https://secret.example/audio',
+                            },
+                        ],
                     },
                 },
             ],
@@ -257,7 +268,13 @@ test('汽水曲目归一化保留字符串大整数 ID 与脚本目录字段，�
 test('汽水歌单列表归一化去重并丢弃无效条目', () => {
     const page = normalize.normalizeQishuiPlaylistPage({
         items: [
-            { id: 'p1', name: '我创建的', creator: '风宝', songCount: 12, artwork: 'https://cdn.example/p.jpg' },
+            {
+                id: 'p1',
+                name: '我创建的',
+                creator: '风宝',
+                songCount: 12,
+                artwork: 'https://cdn.example/p.jpg',
+            },
             { id: 'p1', name: '重复' },
             { id: '0', name: '无效' },
             { id: 'p2', name: '' },
@@ -276,7 +293,7 @@ test('汽水歌单 ID 校验拒绝全零、非数字与超长值', () => {
     assert.equal(normalize.isValidQishuiPlaylistId(''), false);
 });
 
-test('老 hiddenNavItems 只补 QQ / 汽水，不覆盖原选择', () => {
+test('老 hiddenNavItems 只补 QQ / 酷狗概念版 / 汽水，不覆盖原选择', () => {
     const result = migrate.migrateHiddenNavItems({
         'customize.hiddenNavItems': ['radio'],
         'customize.hiddenNavDefaultsApplied': false,
@@ -285,30 +302,61 @@ test('老 hiddenNavItems 只补 QQ / 汽水，不覆盖原选择', () => {
     assert.deepEqual(result.config['customize.hiddenNavItems'], [
         'radio',
         'qq-music',
+        'kugou-music',
         'qishui-music',
     ]);
     assert.equal(result.config['customize.hiddenNavDefaultsApplied'], true);
+    assert.equal(result.config['customize.hiddenKugouNavApplied'], true);
     assert.equal(result.config['customize.hiddenQishuiNavApplied'], true);
 
     const again = migrate.migrateHiddenNavItems(result.config);
     assert.equal(again.changed, false);
 });
 
-test('已完成 QQ 升级的老用户仍会补上汽水入口默认隐藏', () => {
+test('已完成 QQ 升级的老用户仍会补上酷狗与汽水入口默认隐藏', () => {
     const result = migrate.migrateHiddenNavItems({
         'customize.hiddenNavItems': ['qq-music'],
         'customize.hiddenNavDefaultsApplied': true,
+        'customize.hiddenKugouNavApplied': false,
         'customize.hiddenQishuiNavApplied': false,
     });
     assert.equal(result.changed, true);
-    assert.deepEqual(result.config['customize.hiddenNavItems'], ['qq-music', 'qishui-music']);
+    assert.deepEqual(result.config['customize.hiddenNavItems'], [
+        'qq-music',
+        'kugou-music',
+        'qishui-music',
+    ]);
+    assert.equal(result.config['customize.hiddenKugouNavApplied'], true);
     assert.equal(result.config['customize.hiddenQishuiNavApplied'], true);
     assert.equal(migrate.migrateHiddenNavItems(result.config).changed, false);
 
-    // 用户手动显示汽水入口后，不再被一次性迁移重新隐藏
+    // 用户手动显示账号入口后，不再被一次性迁移重新隐藏
     const shown = {
         ...result.config,
         'customize.hiddenNavItems': ['qq-music'],
+    };
+    assert.equal(migrate.migrateHiddenNavItems(shown).changed, false);
+});
+
+test('已完成汽水升级的老用户仍会补上酷狗概念版入口默认隐藏', () => {
+    const result = migrate.migrateHiddenNavItems({
+        'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
+        'customize.hiddenNavDefaultsApplied': true,
+        'customize.hiddenKugouNavApplied': false,
+        'customize.hiddenQishuiNavApplied': true,
+    });
+    assert.equal(result.changed, true);
+    assert.deepEqual(result.config['customize.hiddenNavItems'], [
+        'qq-music',
+        'qishui-music',
+        'kugou-music',
+    ]);
+    assert.equal(result.config['customize.hiddenKugouNavApplied'], true);
+    assert.equal(migrate.migrateHiddenNavItems(result.config).changed, false);
+
+    const shown = {
+        ...result.config,
+        'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
     };
     assert.equal(migrate.migrateHiddenNavItems(shown).changed, false);
 });
@@ -328,15 +376,25 @@ test('qs 与 qishui 来源键视为同一汽水目录', () => {
 
 test('汽水搜索目录补齐 vid 与 bit_rates，且不复制 player_info', async () => {
     const lxRuntime = loadTs(path.join(src, 'infra/pluginManager/common/lxRuntime.ts'));
-    const qishuiSearch = loadTs(path.join(src, 'infra/pluginManager/worker/qishuiSearch.ts'), (name) => {
-        if (name === '../common/lxRuntime') return lxRuntime;
-        return require(name);
-    });
+    const qishuiSearch = loadTs(
+        path.join(src, 'infra/pluginManager/worker/qishuiSearch.ts'),
+        (name) => {
+            if (name === '../common/lxRuntime') return lxRuntime;
+            return require(name);
+        },
+    );
     const calls = [];
     const client = qishuiSearch.createQishuiSearchClient(async (method, url, options) => {
         calls.push({ method, url, options });
         if (url.includes('/client/token/get/')) {
-            return { status: 200, data: { err_no: 0, client_token: 'token', expires_time: Math.floor(Date.now() / 1000) + 3600 } };
+            return {
+                status: 200,
+                data: {
+                    err_no: 0,
+                    client_token: 'token',
+                    expires_time: Math.floor(Date.now() / 1000) + 3600,
+                },
+            };
         }
         return {
             status: 200,
@@ -351,12 +409,30 @@ test('汽水搜索目录补齐 vid 与 bit_rates，且不复制 player_info', as
                                 {
                                     entity: {
                                         track: {
-                                            base_info: { id: '7146240707408168993', name: '晴天', duration_ms: 202052 },
-                                            related_info: { artist_links: [{ id: '1', name: '周杰伦' }], album_link: { id: 'al1', name: '叶惠美' } },
-                                            display_info: { cover_url: 'https://cdn.example/cover.jpg' },
+                                            base_info: {
+                                                id: '7146240707408168993',
+                                                name: '晴天',
+                                                duration_ms: 202052,
+                                            },
+                                            related_info: {
+                                                artist_links: [{ id: '1', name: '周杰伦' }],
+                                                album_link: { id: 'al1', name: '叶惠美' },
+                                            },
+                                            display_info: {
+                                                cover_url: 'https://cdn.example/cover.jpg',
+                                            },
                                             player_info: {
                                                 vid: 'v02ad6g',
-                                                full: { bit_rates: [{ br: 132231, size: 2858176, quality: 'higher', extra: 'drop' }] },
+                                                full: {
+                                                    bit_rates: [
+                                                        {
+                                                            br: 132231,
+                                                            size: 2858176,
+                                                            quality: 'higher',
+                                                            extra: 'drop',
+                                                        },
+                                                    ],
+                                                },
                                                 token: 'private-player-token',
                                             },
                                         },

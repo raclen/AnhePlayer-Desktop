@@ -66,6 +66,13 @@ const router = createHashRouter([
                 Component: QqMusicPage,
             },
             {
+                path: RoutePaths.KugouMusic,
+                lazy: () =>
+                    import('./pages/KugouMusicPage').then((module) => ({
+                        Component: module.default,
+                    })),
+            },
+            {
                 // 汽水账号页内部自行处理歌单详情子视图；未知子路径仍可回到账号首页。
                 path: `${RoutePaths.QishuiMusic}/*`,
                 Component: QishuiMusicPage,

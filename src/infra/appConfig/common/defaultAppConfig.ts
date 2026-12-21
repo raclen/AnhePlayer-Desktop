@@ -45,6 +45,9 @@ const defaultAppConfig: IAppConfig = {
     'shortCut.enableGlobal': false,
     'download.concurrency': 5,
     'normal.musicListHideColumns': ['duration'],
+    // 本地音乐沿用移动端默认：按入库时间倒序展示
+    'localMusic.sortBy': 'createdAt',
+    'localMusic.sortDescending': true,
     'backup.resumeBehavior': 'append',
     'backup.webdav.autoSync': false,
     'backup.webdav.syncSongs': true,

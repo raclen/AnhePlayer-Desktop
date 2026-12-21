@@ -768,6 +768,23 @@ test('酷我小写 GET 被标准化，错误页只保留 HTTP 状态和内容类
     assert.doesNotMatch(JSON.stringify(worker.replies('kw')), /响应正文/);
 });
 
+test('HTTP 失败诊断携带所属插件方法，便于区分失败来源', async () => {
+    const worker = await bootWorker(`() => new Promise((resolve, reject) => {
+        lx.request('https://fixture.invalid/lyric', { timeout: 5000 }, (error) => {
+            reject(error);
+        });
+    })`);
+    worker.call('lyric-fail');
+    await flush();
+    const [request] = worker.requests();
+    worker.respondTo(request, null, null, { code: 'timeout' });
+    await flush();
+    const diagnostic = worker.messages.find((message) => message.type === 'http_diagnostic');
+    assert.ok(diagnostic, '应上报 HTTP 失败诊断');
+    assert.equal(diagnostic.method, 'getMediaSource');
+    assert.deepEqual(diagnostic.failure, { code: 'timeout' });
+});
+
 test('酷狗按脚本声明选择音质，桌面适配器不会强制请求 128k', async () => {
     const worker = await bootWorker(
         `({ info }) => {

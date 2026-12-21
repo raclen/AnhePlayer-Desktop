@@ -172,6 +172,10 @@ interface _IAppConfig {
     'localMusic.excludedPaths': string[];
     /** 本地音乐：最短时长过滤（秒），低于此值的文件在渲染进程侧过滤 */
     'localMusic.minDurationSec': number;
+    /** 本地音乐：单曲列表排序字段 */
+    'localMusic.sortBy': 'title' | 'artist' | 'album' | 'duration' | 'createdAt' | 'fileMtime';
+    /** 本地音乐：单曲列表是否降序 */
+    'localMusic.sortDescending': boolean;
 
     /** 不需要用户配置的数据 */
     'private.mainWindowSize': ISize;

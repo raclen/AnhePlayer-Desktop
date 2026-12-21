@@ -53,6 +53,8 @@ const workerScope = self as unknown as { postMessage: (message: any) => void };
 export interface LxCallContext {
     id: string;
     deadline: number;
+    /** 触发本次调用的插件方法，仅用于故障诊断归类 */
+    method?: string;
     cancelled?: boolean;
     httpFailure?: LxFailure;
 }
@@ -89,7 +91,12 @@ export function cancelLxCall(call: LxCallContext): void {
 function reportHttpFailure(call: LxCallContext | undefined, failure: LxFailure) {
     if (failure.code === 'cancelled') return;
     if (call) call.httpFailure = failure;
-    workerScope.postMessage({ type: 'http_diagnostic', id: call?.id, failure });
+    workerScope.postMessage({
+        type: 'http_diagnostic',
+        id: call?.id,
+        ...(call?.method ? { method: call.method } : {}),
+        failure,
+    });
 }
 
 /** 宿主回复入口（由 lxWorker.ts 收到 host_response 时调用） */
@@ -671,9 +678,7 @@ function buildLxMusicInfo(
         // 只恢复目录字段，player_info 等播放凭据不会进入队列或脚本入参。
         const rawId = raw.id != null ? String(raw.id) : '';
         const originalId = rawId || String(info.songmid ?? info.songId ?? info.id ?? '');
-        const originalTrackId = originalId.startsWith('qs_')
-            ? originalId.slice(3)
-            : originalId;
+        const originalTrackId = originalId.startsWith('qs_') ? originalId.slice(3) : originalId;
         if (originalTrackId) {
             info.id = originalTrackId;
             info.songId = originalTrackId;

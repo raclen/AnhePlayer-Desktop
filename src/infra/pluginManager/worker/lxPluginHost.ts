@@ -40,6 +40,7 @@ interface IWorkerMessage {
     failure?: unknown;
     notice?: unknown;
     level?: unknown;
+    method?: unknown;
 }
 
 interface IWaiter {
@@ -54,6 +55,8 @@ export interface LxWorkerDiagnostic {
     event: 'http-failed' | 'script-console' | 'callback-failed' | 'worker-error';
     level: 'debug' | 'info' | 'warn' | 'error';
     failure?: LxFailure;
+    /** 触发失败请求的插件方法（如 search / getLyric / getMediaSource），便于定位来源 */
+    method?: string;
 }
 
 interface LxHostHooks {
@@ -144,7 +147,16 @@ export class LxPluginHost {
                     failure: { code: 'script-callback' },
                 });
             } else if (failure) {
-                this.diagnose({ event: 'http-failed', level: 'warn', failure });
+                const method =
+                    typeof data.method === 'string' && /^[A-Za-z]{1,32}$/.test(data.method)
+                        ? data.method
+                        : undefined;
+                this.diagnose({
+                    event: 'http-failed',
+                    level: 'warn',
+                    failure,
+                    ...(method ? { method } : {}),
+                });
             }
             return;
         }

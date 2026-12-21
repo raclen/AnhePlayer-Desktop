@@ -99,9 +99,11 @@ function mapTrack(track: any): Record<string, any> {
         nonEmptyText(playerInfo?.vid) ||
         nonEmptyText(playerInfo?.full?.vid) ||
         nonEmptyText(playerInfo?.preview?.vid);
-    const bitRates = sanitizeBitRates(
-        track?.bit_rates ?? playerInfo?.full?.bit_rates ?? playerInfo?.preview?.bit_rates,
-    );
+    // 逐项清洗后再回退：顶层空数组或无效条目不能阻断 player_info 中的可用音质档位。
+    const bitRates =
+        sanitizeBitRates(track?.bit_rates) ??
+        sanitizeBitRates(playerInfo?.full?.bit_rates) ??
+        sanitizeBitRates(playerInfo?.preview?.bit_rates);
     return {
         id: base.id,
         name: base.name,
@@ -136,7 +138,9 @@ function sanitizeBitRates(entries: any): Array<Record<string, unknown>> | undefi
             if (typeof entry.quality === 'string' && entry.quality) out.quality = entry.quality;
             return Object.keys(out).length ? out : null;
         })
-        .filter((entry: Record<string, unknown> | null): entry is Record<string, unknown> => !!entry);
+        .filter(
+            (entry: Record<string, unknown> | null): entry is Record<string, unknown> => !!entry,
+        );
     return cleaned.length ? cleaned : undefined;
 }
 

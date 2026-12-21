@@ -7,10 +7,13 @@
 export const COMPANION_SYNC_PATH = '/AnhePlayer/AnhePlayerSyncData.json';
 export const COMPANION_MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 export const COMPANION_MAX_RADIO_ITEMS = 500;
+export const COMPANION_MAX_ONLINE_PLAYLIST_ITEMS = 500;
 export const COMPANION_MAX_LX_SOURCE_ITEMS = 20;
 export const COMPANION_MAX_LX_SCRIPT_CHARS = 2 * 1024 * 1024;
 
-export type CompanionSection = 'domesticRadio' | 'lxSources';
+export type CompanionSection = 'domesticRadio' | 'onlinePlaylists' | 'lxSources';
+
+const SUPPORTED_ONLINE_PLAYLIST_SOURCES = new Set(['wy', 'tx', 'kg', 'kw']);
 
 export interface ISyncEntry {
     key: string;
@@ -44,6 +47,20 @@ export interface ILxPayload {
     version?: string;
     url?: string;
     addedAt: number;
+}
+
+export interface IOnlinePlaylistFields {
+    sourceId: string;
+    playlistId: string;
+    name: string;
+    coverUrl?: string;
+    subtitle: string;
+    songCount?: number;
+    bookmarkedAt: number;
+}
+
+export interface IOnlinePlaylistPayload extends IOnlinePlaylistFields {
+    key: string;
 }
 
 /** 与移动端 PlaylistBackupMapper.hashText 完全一致的双路 FNV-1a。 */
@@ -234,6 +251,114 @@ export function radioFields(entry: ISyncEntry): IRadioFields | null {
     return { id, name, country: rawCountry.length === 2 ? rawCountry : 'CN' };
 }
 
+export function isSupportedOnlinePlaylistSource(sourceId: string): boolean {
+    // 与 Android LxSearchSource + LxPlaylistClient.supports 保持一致：
+    // 仅公开歌单目录可用部分，汽水（qs）与未识别的平台不参与同步。
+    return SUPPORTED_ONLINE_PLAYLIST_SOURCES.has(sourceId.trim());
+}
+
+export function cleanOnlinePlaylistCoverUrl(raw?: string | null): string | undefined {
+    const value = raw?.trim();
+    if (!value || value.length > 2048 || !value.startsWith('https://')) return undefined;
+    return value;
+}
+
+export function onlinePlaylistKey(sourceId: string, playlistId: string): string {
+    return `${sourceId.trim()}:${playlistId.trim()}`;
+}
+
+export function onlinePlaylistFingerprint(fields: IOnlinePlaylistFields): string {
+    return stableHash(
+        [
+            fields.sourceId,
+            fields.playlistId,
+            fields.name,
+            fields.coverUrl ?? '',
+            fields.subtitle,
+            fields.songCount !== undefined ? String(fields.songCount) : '',
+            String(fields.bookmarkedAt),
+        ].join('\0'),
+    );
+}
+
+export function makeOnlinePlaylistEntry(fields: IOnlinePlaylistFields): ISyncEntry | null {
+    const sourceId = typeof fields.sourceId === 'string' ? fields.sourceId.trim() : '';
+    if (!isSupportedOnlinePlaylistSource(sourceId)) return null;
+    const playlistId = typeof fields.playlistId === 'string' ? fields.playlistId.trim() : '';
+    const name = typeof fields.name === 'string' ? fields.name.trim() : '';
+    if (!playlistId || !name) return null;
+    const coverUrl = cleanOnlinePlaylistCoverUrl(fields.coverUrl);
+    const subtitle =
+        typeof fields.subtitle === 'string' ? fields.subtitle.trim().slice(0, 120) : '';
+    const songCount = sanitizePlaylistSongCount(fields.songCount);
+    const bookmarkedAt = sanitizePlaylistBookmarkedAt(fields.bookmarkedAt);
+    const clean: IOnlinePlaylistFields = {
+        sourceId,
+        playlistId,
+        name,
+        subtitle,
+        bookmarkedAt,
+    };
+    if (coverUrl) clean.coverUrl = coverUrl;
+    if (songCount !== undefined) clean.songCount = songCount;
+    const value: Record<string, unknown> = {
+        sourceId: clean.sourceId,
+        playlistId: clean.playlistId,
+        name: clean.name,
+    };
+    if (clean.coverUrl) value.coverUrl = clean.coverUrl;
+    value.subtitle = clean.subtitle;
+    if (clean.songCount !== undefined) value.songCount = clean.songCount;
+    value.bookmarkedAt = clean.bookmarkedAt;
+    return {
+        key: onlinePlaylistKey(clean.sourceId, clean.playlistId),
+        fingerprint: onlinePlaylistFingerprint(clean),
+        value,
+    };
+}
+
+export function parseOnlinePlaylistItems(items: Record<string, unknown>[]): IParsedSection {
+    const entries: ISyncEntry[] = [];
+    const passthrough: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+        const entry = makeOnlinePlaylistEntry({
+            sourceId: typeof item.sourceId === 'string' ? item.sourceId : '',
+            playlistId: typeof item.playlistId === 'string' ? item.playlistId : '',
+            name: typeof item.name === 'string' ? item.name : '',
+            coverUrl: typeof item.coverUrl === 'string' ? item.coverUrl : undefined,
+            subtitle: typeof item.subtitle === 'string' ? item.subtitle : '',
+            songCount: parseStoredInteger(item.songCount, 2147483647) ?? undefined,
+            bookmarkedAt: parseStoredInteger(item.bookmarkedAt, Number.MAX_SAFE_INTEGER) ?? 0,
+        });
+        if (!entry) {
+            passthrough.push(item);
+            continue;
+        }
+        if (seen.has(entry.key)) continue;
+        seen.add(entry.key);
+        entries.push(entry);
+    }
+    return { entries, passthrough };
+}
+
+export function onlinePlaylistPayload(entry: ISyncEntry): IOnlinePlaylistPayload | null {
+    const parsed = parseOnlinePlaylistItems([entry.value]).entries[0];
+    if (!parsed) return null;
+    const value = parsed.value;
+    const payload: IOnlinePlaylistPayload = {
+        key: parsed.key,
+        sourceId: value.sourceId as string,
+        playlistId: value.playlistId as string,
+        name: value.name as string,
+        subtitle: value.subtitle as string,
+        bookmarkedAt: value.bookmarkedAt as number,
+    };
+    if (typeof value.coverUrl === 'string') payload.coverUrl = value.coverUrl;
+    if (typeof value.songCount === 'number') payload.songCount = value.songCount;
+    return payload;
+}
+
 export function normalizeLxBaseName(name: string, version?: string): string {
     const trimmed = name.trim();
     if (!trimmed || trimmed === '自定义音源') return trimmed;
@@ -349,6 +474,28 @@ export function itemsFromEntries(
     passthrough: Record<string, unknown>[] = [],
 ): Record<string, unknown>[] {
     return [...entries.map((entry) => entry.value), ...passthrough];
+}
+
+function sanitizePlaylistSongCount(value: unknown): number | undefined {
+    const parsed = parseStoredInteger(value, 2147483647);
+    return parsed !== null && parsed > 0 ? parsed : undefined;
+}
+
+function sanitizePlaylistBookmarkedAt(value: unknown): number {
+    const parsed = parseStoredInteger(value, Number.MAX_SAFE_INTEGER);
+    return parsed !== null && parsed > 0 ? parsed : 0;
+}
+
+/** 对齐 Android JSON primitive 的 intOrNull/longOrNull：仅接受整数内容（数字或纯数字字符串）。 */
+function parseStoredInteger(value: unknown, max: number): number | null {
+    if (typeof value === 'number') {
+        return Number.isSafeInteger(value) && value <= max && value >= -max ? value : null;
+    }
+    if (typeof value === 'string' && /^[+-]?\d+$/.test(value)) {
+        const parsed = Number(value);
+        return Number.isSafeInteger(parsed) && parsed <= max && parsed >= -max ? parsed : null;
+    }
+    return null;
 }
 
 function normalizeText(raw: string): string {

@@ -222,7 +222,7 @@ jobs:
                   name: AnhePlayer-Legacy-Bridge-${{ github.ref_name }}
                   path: latest-legacy.json
                   if-no-files-found: error
-            - name: Upload verified artifacts to draft and publish
+            - name: Upload verified artifacts to draft Release
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
@@ -231,4 +231,4 @@ jobs:
                   test -s "$source_archive"
                   gh release upload "$GITHUB_REF_NAME" latest.json desktop-release-assets/AnhePlayer-Preview-*/* "$source_archive" --clobber
                   node scripts/gen-release-notes.mjs
-                  gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md --draft=false --latest
+                  gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md

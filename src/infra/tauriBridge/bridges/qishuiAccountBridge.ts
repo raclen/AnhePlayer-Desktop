@@ -31,8 +31,7 @@ import { tauriInvoke } from '../ipc';
 const DISCONNECTED: IQishuiAccountStatus = { connected: false, profile: null, scope: null };
 
 function errorMessage(error: unknown, fallback: string): string {
-    const message =
-        typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
     // 原生错误只透出受控的中文提示，不展示底层 URL、Header 或堆栈。
     return message && /[一-鿿]/.test(message) ? message : fallback;
 }
@@ -154,32 +153,6 @@ export function registerQishuiAccountBridge(): void {
             } catch (error) {
                 if (isQishuiSessionChanged(error)) throw new Error(QISHUI_SESSION_CHANGED);
                 throw new Error(errorMessage(error, '汽水授权登录失败，请稍后重试'));
-            }
-        },
-
-        sendSms: async (mobile: string): Promise<void> => {
-            try {
-                await tauriInvoke(QISHUI_COMMANDS.sendSms, { mobile });
-            } catch (error) {
-                throw new Error(errorMessage(error, '发送汽水登录验证码失败，请稍后重试'));
-            }
-        },
-
-        loginSms: async (mobile: string, code: string): Promise<IQishuiAccountStatus> => {
-            if (signingOut) throw new Error(QISHUI_SESSION_CHANGED);
-            const started = ++generation;
-            try {
-                const raw = await tauriInvoke<unknown>(QISHUI_COMMANDS.loginSms, {
-                    mobile,
-                    code,
-                });
-                if (started !== generation) throw new Error(QISHUI_SESSION_CHANGED);
-                const status = statusFromLoginResult(raw);
-                if (status.connected) emit(status);
-                return status;
-            } catch (error) {
-                if (isQishuiSessionChanged(error)) throw new Error(QISHUI_SESSION_CHANGED);
-                throw new Error(errorMessage(error, '汽水手机号登录失败，请稍后重试'));
             }
         },
 

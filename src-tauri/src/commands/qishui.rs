@@ -1,9 +1,9 @@
-//! 汽水音乐账号：加密存储、扫码/短信登录、只读账号歌单与 Tauri 命令。
+//! 汽水音乐账号：加密存储、车机扫码登录、只读账号歌单与 Tauri 命令。
 //!
 //! 安全边界：
 //! - 账号 IPC 只接受可信主视图（`main`）。
 //! - 凭据只保存在本机加密文件（Windows 使用 DPAPI，其他平台使用本机密钥文件的 AES-256-GCM）；
-//!   手机号、验证码、Cookie、ticket 不进入日志、错误提示或前端持久化模型。
+//!   扫码票据、历史会话 Cookie 等不进入日志、错误提示或前端持久化模型。
 //! - 账号接口只访问固定的汽水 / 抖音官方 HTTPS 地址，禁止跟随重定向。
 //! - 登录只读取账号资料与创建、收藏的歌单；播放仍交给用户导入的洛雪音源脚本。
 
@@ -30,26 +30,17 @@ use super::qishui_parse::{
 };
 use super::qishui_protocol::{
     build_query_url, car_url, common_params, cookie_has_session, create_guard, credential_expiry,
-    form_body, guard_headers, md5_upper, normalize_mobile, qr_params, random_car_device_id,
-    random_digits, random_hex, random_ms_token, read_guard, xor5_hex, CarCredential,
-    PassportCredential, StoredCredential, API_PREFIX, CAR_CLIENT_KEY, CAR_USER_AGENT, CLIENT_HOST,
-    DOUYIN_HOST, OPEN_HOST,
+    form_body, guard_headers, qr_params, random_car_device_id, read_guard, CarCredential,
+    StoredCredential, API_PREFIX, CAR_CLIENT_KEY, CAR_USER_AGENT, CLIENT_HOST, DOUYIN_HOST,
+    OPEN_HOST,
 };
 
 const ACCOUNT_IPC_FORBIDDEN: &str = "ACCOUNT_IPC_FORBIDDEN";
 const QISHUI_SESSION_CHANGED: &str = "QISHUI_SESSION_CHANGED";
-const PASSPORT_HOST: &str = "https://api.qishui.com";
 const PC_HOST: &str = "https://api.qishui.com";
 const AID: &str = "386088";
 const PC_IID: &str = "27960026095955";
 const VERSION_CODE: &str = "30020100";
-// passport 与 luna 接口的版本口径不同：短信登录对齐官方 PC 客户端 3.5.2。
-const PASSPORT_VERSION_CODE: &str = "3.5.2";
-const PASSPORT_JSSDK_VERSION: &str = "2.4.13";
-const PASSPORT_P_ZT: &str = "3.3.5";
-const PASSPORT_P_VER: &str = "1.0.29";
-const PASSPORT_P_BD: &str = "1.0.0.41";
-const SMS_LOGIN_TYPE: &str = "24";
 const PC_UA: &str = "LunaPC/3.0.0(290101097)";
 const MAX_BODY_BYTES: usize = 2_000_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -57,29 +48,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const LOGIN_EXPIRED_CODES: [i64; 4] = [28001003, 28001007, 28001008, 10007];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct DeviceIdentity {
-    passport_device_id: String,
-    passport_install_id: String,
     car_device_id: String,
 }
 
 impl DeviceIdentity {
     fn ensure_valid(&mut self) -> bool {
-        let mut changed = false;
-        if !is_passport_device_id(&self.passport_device_id) {
-            self.passport_device_id = random_digits(16);
-            changed = true;
-        }
-        if !is_passport_install_id(&self.passport_install_id) {
-            self.passport_install_id = random_digits(15);
-            changed = true;
-        }
-        if !is_car_device_id(&self.car_device_id) {
+        if is_car_device_id(&self.car_device_id) {
+            false
+        } else {
             self.car_device_id = random_car_device_id();
-            changed = true;
+            true
         }
-        changed
     }
 }
 
@@ -87,14 +68,6 @@ fn is_digits_of(value: &str, length: usize) -> bool {
     value.len() == length
         && value.as_bytes()[0] != b'0'
         && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_passport_device_id(value: &str) -> bool {
-    is_digits_of(value, 16)
-}
-
-fn is_passport_install_id(value: &str) -> bool {
-    is_digits_of(value, 15)
 }
 
 fn is_car_device_id(value: &str) -> bool {
@@ -130,18 +103,10 @@ struct Session {
     car_playlists: HashMap<String, CarPlaylist>,
 }
 
-struct SmsTicket {
-    mobile: String,
-    jar: CookieJar,
-    ms_token: String,
-    portrait_id: String,
-}
-
 #[derive(Default)]
 struct QishuiStateInner {
     restored: bool,
     session: Option<Session>,
-    sms_ticket: Option<SmsTicket>,
     /// 会话代数：登录、退出、换号时递增，用于请求前后比对丢弃旧响应。
     generation: u64,
 }
@@ -160,90 +125,6 @@ impl Default for QishuiState {
             login_lock: tokio::sync::Mutex::new(()),
             storage: Mutex::new(None),
         }
-    }
-}
-
-/// 登录流程内隔离的 Cookie 容器；不写入磁盘，也不在日志中输出。
-#[derive(Default, Clone)]
-struct CookieJar {
-    /// name -> (value, expires_at_ms)
-    cookies: HashMap<String, (String, Option<u64>)>,
-}
-
-impl CookieJar {
-    fn store_from_response(&mut self, headers: &reqwest::header::HeaderMap) {
-        let now = now_ms();
-        for value in headers.get_all(reqwest::header::SET_COOKIE) {
-            let Ok(raw) = value.to_str() else { continue };
-            let mut parts = raw.split(';');
-            let Some(pair) = parts.next() else { continue };
-            let Some((name, value)) = pair.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let mut expires: Option<u64> = None;
-            let mut expired = false;
-            for attr in parts {
-                let attr = attr.trim();
-                let lower = attr.to_ascii_lowercase();
-                if let Some(rest) = lower.strip_prefix("max-age=") {
-                    if let Ok(seconds) = rest.trim().parse::<i64>() {
-                        if seconds <= 0 {
-                            expired = true;
-                        } else {
-                            expires = Some(now + seconds as u64 * 1000);
-                        }
-                    }
-                } else if lower.starts_with("expires=") {
-                    // 过期时间格式多样；以 Max-Age 为准，缺失时按会话 Cookie 处理。
-                    continue;
-                }
-            }
-            if expired {
-                self.cookies.remove(name);
-            } else {
-                self.cookies
-                    .insert(name.to_string(), (value.trim().to_string(), expires));
-            }
-        }
-    }
-
-    fn active(&self) -> impl Iterator<Item = (&String, &String)> {
-        let now = now_ms();
-        self.cookies
-            .iter()
-            .filter(move |(_, (_, expires))| expires.map_or(true, |value| value > now))
-            .map(|(name, (value, _))| (name, value))
-    }
-
-    fn session_id(&self) -> Option<String> {
-        self.active()
-            .find(|(name, _)| name.as_str() == "sessionid" || name.as_str() == "sessionid_ss")
-            .map(|(_, value)| value.clone())
-    }
-
-    fn has_session_cookie(&self) -> bool {
-        self.active().any(|(name, _)| {
-            matches!(
-                name.as_str(),
-                "sessionid" | "sessionid_ss" | "sid_guard" | "sid_tt"
-            )
-        })
-    }
-
-    /// 保存到本机前按名字去重；登录态 Cookie 可能带路径，持久化时不按路径裁剪。
-    fn header(&self) -> String {
-        let mut seen = std::collections::HashSet::new();
-        let mut pairs = Vec::new();
-        for (name, value) in self.active() {
-            if seen.insert(name.to_string()) {
-                pairs.push(format!("{name}={value}"));
-            }
-        }
-        pairs.join("; ")
     }
 }
 
@@ -583,7 +464,6 @@ fn sign_in(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     inner.generation = inner.generation.wrapping_add(1);
-    inner.sms_ticket = None;
     inner.session = Some(Session {
         credential,
         profile,
@@ -610,7 +490,6 @@ fn clear_session(state: &QishuiState) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     inner.generation = inner.generation.wrapping_add(1);
-    inner.sms_ticket = None;
     inner.session = None;
 }
 
@@ -680,18 +559,11 @@ async fn execute(
     url: &str,
     headers: &[(String, String)],
     body: Option<Vec<u8>>,
-    mut jar: Option<&mut CookieJar>,
 ) -> Result<HttpResult, ApiError> {
     let client = http_client()?;
     let mut request = client.request(method, url);
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
-    }
-    if let Some(jar) = jar.as_deref() {
-        let cookie = jar.header();
-        if !cookie.is_empty() {
-            request = request.header("Cookie", cookie);
-        }
     }
     if let Some(bytes) = body {
         request = request.body(bytes);
@@ -702,9 +574,6 @@ async fn execute(
         .map_err(|_| ApiError::Network("汽水账号服务连接失败，请检查网络或稍后重试".to_string()))?;
     let status = response.status().as_u16();
     let response_headers = response.headers().clone();
-    if let Some(jar) = jar.as_deref_mut() {
-        jar.store_from_response(&response_headers);
-    }
     let bytes = response
         .bytes()
         .await
@@ -865,7 +734,6 @@ async fn account_call(
         &url,
         &headers,
         Some(body.into_bytes()),
-        None,
     )
     .await?;
     let root = checked_car_json(response)?;
@@ -1007,7 +875,7 @@ async fn directory_call(
     if let Some(token) = token {
         headers.push(("access-token".to_string(), token.to_string()));
     }
-    let response = execute(method, url, &headers, body.map(String::into_bytes), None).await?;
+    let response = execute(method, url, &headers, body.map(String::into_bytes)).await?;
     if !(200..300).contains(&response.status) {
         return Err(ApiError::Protocol(format!(
             "汽水目录请求失败（HTTP {}），请稍后重试",
@@ -1192,7 +1060,7 @@ pub struct QishuiQrCheck {
 
 async fn create_qr() -> Result<QishuiQrTicket, ApiError> {
     let url = build_query_url(DOUYIN_HOST, "/oauth/get_qrcode/", &qr_params());
-    let response = execute(reqwest::Method::GET, &url, &base_headers(), None, None).await?;
+    let response = execute(reqwest::Method::GET, &url, &base_headers(), None).await?;
     let root = checked_car_json(response)?;
     let data = root.get("data").and_then(Value::as_object).ok_or_else(|| {
         ApiError::Protocol("汽水登录服务返回了无法识别的数据，请稍后重试".to_string())
@@ -1230,7 +1098,7 @@ async fn check_qr(token: &str) -> Result<QishuiQrCheck, ApiError> {
     params.push(("token".to_string(), token.to_string()));
     params.push(("timestamp".to_string(), now_ms().to_string()));
     let url = build_query_url(DOUYIN_HOST, "/oauth/check_qrcode/", &params);
-    let response = execute(reqwest::Method::GET, &url, &base_headers(), None, None).await?;
+    let response = execute(reqwest::Method::GET, &url, &base_headers(), None).await?;
     let root = checked_car_json(response)?;
     let data = root.get("data").and_then(Value::as_object).ok_or_else(|| {
         ApiError::Protocol("汽水扫码服务返回了无法识别的数据，请稍后重试".to_string())
@@ -1299,14 +1167,7 @@ async fn exchange_credential(auth_code: &str, device_id: &str) -> Result<CarCred
         &format!("{API_PREFIX}/access/code/get/"),
         &params,
     );
-    let response = execute(
-        reqwest::Method::GET,
-        &access_url,
-        &base_headers(),
-        None,
-        None,
-    )
-    .await?;
+    let response = execute(reqwest::Method::GET, &access_url, &base_headers(), None).await?;
     let access_root = checked_car_json(response)?;
     let outer = access_root
         .get("data")
@@ -1357,7 +1218,6 @@ async fn exchange_credential(auth_code: &str, device_id: &str) -> Result<CarCred
         &ticket_url,
         &headers,
         Some(form.into_bytes()),
-        None,
     )
     .await?;
     if !(200..300).contains(&response.status) {
@@ -1400,328 +1260,7 @@ async fn complete_qr_login(state: &QishuiState, auth_code: &str) -> Result<Qishu
     Ok(profile)
 }
 
-// ─── PC passport 手机号登录 ───
-
-fn sms_error_message(error_code: i64) -> String {
-    match error_code {
-        0 => "汽水登录服务暂不可用，请稍后重试".to_string(),
-        7 => "汽水限制了验证码请求，请稍后重试或改用扫码登录".to_string(),
-        16 => "当前客户端暂未开放手机号登录，请改用扫码登录".to_string(),
-        1002 => "请输入手机号".to_string(),
-        1003 => "手机号格式不正确，请检查后重试".to_string(),
-        1075 => "账号注销中，请前往抖音完成注销处理".to_string(),
-        1105 | 2032 | 2046 => "需要安全验证，请改用扫码登录并在手机上确认".to_string(),
-        1454 => "该手机号关联多个汽水账号，请改用扫码登录".to_string(),
-        code if (1200..=1300).contains(&code) => "验证码或手机号错误，请检查后重试".to_string(),
-        code => format!("汽水登录失败（错误码 {code}），请稍后重试"),
-    }
-}
-
-fn passport_common_params(
-    device: &DeviceIdentity,
-    ms_token: &str,
-    trace_id: &str,
-) -> Vec<(String, String)> {
-    [
-        ("passport_jssdk_version", PASSPORT_JSSDK_VERSION),
-        ("passport_jssdk_type", "normal"),
-        ("is_from_ttaccountsdk", "1"),
-        ("aid", AID),
-        ("language", "zh"),
-        ("account_sdk_source", "web"),
-        ("p_js_v", PASSPORT_JSSDK_VERSION),
-        ("p_js_t", "pro"),
-        ("p_zt", PASSPORT_P_ZT),
-        ("p_ver", PASSPORT_P_VER),
-        ("p_bd", PASSPORT_P_BD),
-        ("request_host", "app://resources"),
-        ("is_new_login", "1"),
-        ("is_from_iesaccountsaas", "1"),
-        ("device_platform", "PC"),
-        ("version_code", PASSPORT_VERSION_CODE),
-        // 官方 SDK 的浏览器指纹；passport 基础校验只要求字段存在。
-        ("account_sdk_source_info", "00"),
-        ("biz_trace_id", trace_id),
-        ("device_id", device.passport_device_id.as_str()),
-        ("install_id", device.passport_install_id.as_str()),
-        ("did", device.passport_device_id.as_str()),
-        ("iid", device.passport_install_id.as_str()),
-        ("msToken", ms_token),
-    ]
-    .iter()
-    .map(|(key, value)| (key.to_string(), value.to_string()))
-    .collect()
-}
-
-fn passport_headers(portrait_id: &str, trace_id: &str) -> Vec<(String, String)> {
-    vec![
-        (
-            "Accept".to_string(),
-            "application/json, text/javascript".to_string(),
-        ),
-        ("User-Agent".to_string(), PC_UA.to_string()),
-        (
-            "x-tt-passport-verify-portrait".to_string(),
-            portrait_id.to_string(),
-        ),
-        ("x-tt-passport-trace-id".to_string(), trace_id.to_string()),
-    ]
-}
-
-fn passport_form_response(root: &Map<String, Value>) -> Result<Map<String, Value>, ApiError> {
-    let data = root
-        .get("data")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let error_code = json_int(data.get("error_code")).unwrap_or(0);
-    let message = root
-        .get("message")
-        .map(super::qishui_protocol::value_text)
-        .unwrap_or_default();
-    if error_code != 0 || (!message.is_empty() && message != "success") {
-        return Err(ApiError::Protocol(sms_error_message(error_code)));
-    }
-    Ok(data)
-}
-
-async fn send_sms(state: &QishuiState, mobile: &str) -> Result<(), String> {
-    let normalized =
-        normalize_mobile(mobile).ok_or_else(|| "请输入有效的 11 位手机号".to_string())?;
-    let device = update_device_identity(state, |_| {})?;
-    let mut jar = CookieJar::default();
-    let ms_token = random_ms_token();
-    let portrait_id = format!("{}.login", random_uuid());
-    let trace_id = random_hex(4);
-    let url = build_query_url(
-        PASSPORT_HOST,
-        "/passport/web/send_code/",
-        &passport_common_params(&device, &ms_token, &trace_id),
-    );
-    // 官方 PC 登录 SDK 的 mix_mode 表单：mobile/type 按 UTF-8 字节 XOR5 后以十六进制传输。
-    let encoded = form_body(&[
-        ("is6Digits", "1".to_string()),
-        ("mix_mode", "1".to_string()),
-        ("mobile", xor5_hex(&normalized)),
-        ("type", xor5_hex(SMS_LOGIN_TYPE)),
-        ("fixed_mix_mode", "1".to_string()),
-    ]);
-    let mut headers = passport_headers(&portrait_id, &trace_id);
-    headers.push((
-        "Content-Type".to_string(),
-        "application/x-www-form-urlencoded; charset=utf-8".to_string(),
-    ));
-    headers.push(("x-ss-stub".to_string(), md5_upper(&encoded)));
-    let response = execute(
-        reqwest::Method::POST,
-        &url,
-        &headers,
-        Some(encoded.into_bytes()),
-        Some(&mut jar),
-    )
-    .await
-    .map_err(ApiError::message)?;
-    let root = checked_json(response).map_err(ApiError::message)?;
-    passport_form_response(&root).map_err(ApiError::message)?;
-    let mut inner = state
-        .inner
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    inner.sms_ticket = Some(SmsTicket {
-        mobile: normalized,
-        jar,
-        ms_token,
-        portrait_id,
-    });
-    Ok(())
-}
-
-async fn follow_passport_redirects(url: &str, jar: &mut CookieJar) {
-    let headers = vec![
-        (
-            "Accept".to_string(),
-            "application/json, text/javascript".to_string(),
-        ),
-        ("User-Agent".to_string(), PC_UA.to_string()),
-    ];
-    let mut current = url.to_string();
-    for _ in 0..3 {
-        let Ok(response) = execute(reqwest::Method::GET, &current, &headers, None, Some(jar)).await
-        else {
-            return;
-        };
-        if !(300..400).contains(&response.status) {
-            return;
-        }
-        let Some(location) = response
-            .headers
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-        else {
-            return;
-        };
-        let Ok(base) = reqwest::Url::parse(&current) else {
-            return;
-        };
-        let Ok(resolved) = base.join(location) else {
-            return;
-        };
-        // 登录态 Cookie 只回送到汽水 HTTPS 域名，不跟随外部跳转。
-        if resolved.scheme() != "https"
-            || !resolved
-                .host_str()
-                .is_some_and(|host| host == "qishui.com" || host.ends_with(".qishui.com"))
-        {
-            return;
-        }
-        current = resolved.to_string();
-    }
-}
-
-async fn login_sms(state: &QishuiState, mobile: &str, code: &str) -> Result<QishuiProfile, String> {
-    let trimmed = code.trim();
-    if trimmed.len() != 6 || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("请输入 6 位短信验证码".to_string());
-    }
-    let normalized =
-        normalize_mobile(mobile).ok_or_else(|| "请输入有效的 11 位手机号".to_string())?;
-    let device = update_device_identity(state, |_| {})?;
-    let (jar, ms_token, portrait_id, ticket_mobile) = {
-        let inner = state
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(ticket) = inner.sms_ticket.as_ref() else {
-            return Err("请先向该手机号发送验证码".to_string());
-        };
-        if ticket.mobile != normalized {
-            return Err("请先向该手机号发送验证码".to_string());
-        }
-        (
-            ticket.jar.clone(),
-            ticket.ms_token.clone(),
-            ticket.portrait_id.clone(),
-            ticket.mobile.clone(),
-        )
-    };
-    let mut jar = jar;
-    let trace_id = random_hex(4);
-    let url = build_query_url(
-        PASSPORT_HOST,
-        "/passport/web/sms_login/",
-        &passport_common_params(&device, &ms_token, &trace_id),
-    );
-    let encoded = form_body(&[
-        ("service", PASSPORT_HOST.to_string()),
-        ("mix_mode", "1".to_string()),
-        ("mobile", xor5_hex(&ticket_mobile)),
-        ("code", xor5_hex(trimmed)),
-        ("fixed_mix_mode", "1".to_string()),
-        ("login_only", "true".to_string()),
-    ]);
-    let mut headers = passport_headers(&portrait_id, &trace_id);
-    headers.push((
-        "Content-Type".to_string(),
-        "application/x-www-form-urlencoded; charset=utf-8".to_string(),
-    ));
-    headers.push(("x-ss-stub".to_string(), md5_upper(&encoded)));
-    let response = execute(
-        reqwest::Method::POST,
-        &url,
-        &headers,
-        Some(encoded.into_bytes()),
-        Some(&mut jar),
-    )
-    .await
-    .map_err(ApiError::message)?;
-    let root = checked_json(response).map_err(ApiError::message)?;
-    let data = passport_form_response(&root).map_err(ApiError::message)?;
-    if jar.session_id().is_none() || !jar.has_session_cookie() {
-        let redirect = data
-            .get("redirect_url")
-            .map(super::qishui_protocol::value_text)
-            .unwrap_or_default();
-        if !redirect.is_empty() {
-            follow_passport_redirects(&redirect, &mut jar).await;
-        }
-    }
-    let session_id = jar
-        .session_id()
-        .ok_or_else(|| "登录响应缺少 sessionid，请重新登录".to_string())?;
-    let cookie = jar.header();
-    if !cookie_has_session(&cookie, Some(&session_id)) {
-        return Err("登录响应缺少 sessionid，请重新登录".to_string());
-    }
-    let credential = StoredCredential::Passport(PassportCredential { cookie, session_id });
-    let login_profile = parse_user_info(data.get("user_info"));
-    let profile = match credential_profile(&credential).await {
-        Ok(profile) => profile,
-        Err(ApiError::Expired) => {
-            return Err("登录响应缺少有效会话，请重新登录".to_string());
-        }
-        Err(error) => {
-            let message = error.message();
-            login_profile.ok_or(message)?
-        }
-    };
-    sign_in(state, credential, profile.clone())?;
-    Ok(profile)
-}
-
-fn parse_user_info(element: Option<&Value>) -> Option<QishuiProfile> {
-    let info = element?.as_object()?;
-    let value = Value::Object(info.clone());
-    let uid =
-        super::qishui_protocol::text_of(Some(&value), &["id", "uid", "user_id", "user_id_str"]);
-    if uid.is_empty() {
-        return None;
-    }
-    let nickname =
-        super::qishui_protocol::text_of(Some(&value), &["nickname", "name", "screen_name"]);
-    let douyin_id =
-        super::qishui_protocol::text_of(Some(&value), &["douyin_id", "unique_id", "short_id"]);
-    let vip_text = info
-        .get("is_vip")
-        .map(super::qishui_protocol::value_text)
-        .unwrap_or_default();
-    let is_vip = vip_text == "true" || vip_text == "1";
-    let avatar_url = [
-        "avatar_url",
-        "avatar",
-        "thumb_avatar_url",
-        "medium_avatar_url",
-    ]
-    .iter()
-    .find_map(|key| {
-        info.get(*key)
-            .map(super::qishui_protocol::value_text)
-            .filter(|text| text.starts_with("https://"))
-    })
-    .or_else(|| {
-        let avatar = info
-            .get("avatar_larger")
-            .and_then(Value::as_object)
-            .or_else(|| info.get("avatar_thumb").and_then(Value::as_object))?;
-        let urls = avatar
-            .get("url_list")
-            .and_then(Value::as_array)
-            .or_else(|| avatar.get("urls").and_then(Value::as_array))?;
-        let first = urls
-            .first()
-            .map(super::qishui_protocol::value_text)
-            .unwrap_or_default();
-        first.starts_with("https://").then_some(first)
-    });
-    Some(QishuiProfile {
-        uid,
-        nickname,
-        avatar_url,
-        douyin_id,
-        is_vip,
-    })
-}
-
-// ─── PC passport 账号资料与歌单 ───
+// ─── PC passport 账号资料与歌单（兼容已保存的历史会话凭据） ───
 
 fn pc_headers(cookie: &str) -> Vec<(String, String)> {
     vec![
@@ -1736,7 +1275,7 @@ fn pc_headers(cookie: &str) -> Vec<(String, String)> {
 
 async fn passport_profile(cookie: &str) -> Result<QishuiProfile, ApiError> {
     let url = format!("{PC_HOST}/luna/pc/me?aid={AID}");
-    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None, None).await?;
+    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None).await?;
     let root = checked_json(response)?;
     check_account_status(&root)?;
     parse_profile(&Value::Object(root)).map_err(ApiError::Protocol)
@@ -1745,7 +1284,7 @@ async fn passport_profile(cookie: &str) -> Result<QishuiProfile, ApiError> {
 async fn passport_playlists(cookie: &str) -> Result<QishuiPlaylistsPage, ApiError> {
     let url =
         format!("{PC_HOST}/luna/pc/me/playlist?aid={AID}&iid={PC_IID}&version_code={VERSION_CODE}");
-    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None, None).await?;
+    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None).await?;
     let root = checked_json(response)?;
     check_account_status(&root)?;
     parse_playlists(&Value::Object(root)).map_err(ApiError::Protocol)
@@ -1753,7 +1292,7 @@ async fn passport_playlists(cookie: &str) -> Result<QishuiPlaylistsPage, ApiErro
 
 async fn passport_collected_playlists(cookie: &str) -> Result<QishuiPlaylistsPage, ApiError> {
     let url = format!("{PC_HOST}/luna/pc/me/collection/mixed?aid={AID}");
-    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None, None).await?;
+    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None).await?;
     let root = checked_json(response)?;
     check_account_status(&root)?;
     collected_playlists(&Value::Object(root)).map_err(ApiError::Protocol)
@@ -1785,7 +1324,7 @@ async fn passport_playlist_tracks(
     cursor: Option<&str>,
 ) -> Result<QishuiPlaylistTracks, ApiError> {
     let url = passport_playlist_url(playlist_id, cursor)?;
-    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None, None).await?;
+    let response = execute(reqwest::Method::GET, &url, &pc_headers(cookie), None).await?;
     if response.status == 403 {
         return Err(ApiError::Protocol(
             "汽水未授权读取这份歌单，请确认歌单权限".to_string(),
@@ -2112,37 +1651,6 @@ pub async fn qishui_login_complete(
 }
 
 #[tauri::command]
-pub async fn qishui_send_sms(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    mobile: String,
-) -> Result<(), String> {
-    require_main(&window)?;
-    use tauri::Manager;
-    let state = app.state::<QishuiState>();
-    restore_state(&state);
-    let _guard = state.login_lock.lock().await;
-    send_sms(&state, &mobile).await
-}
-
-#[tauri::command]
-pub async fn qishui_login_sms(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    mobile: String,
-    code: String,
-) -> Result<QishuiSessionView, String> {
-    require_main(&window)?;
-    use tauri::Manager;
-    let state = app.state::<QishuiState>();
-    restore_state(&state);
-    let _guard = state.login_lock.lock().await;
-    let profile = login_sms(&state, &mobile, &code).await?;
-    let scope = session_snapshot(&state, None)?.scope;
-    Ok(QishuiSessionView { profile, scope })
-}
-
-#[tauri::command]
 pub async fn qishui_logout(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
     use tauri::Manager;
@@ -2231,78 +1739,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sms_error_messages_are_controlled_chinese_hints() {
-        assert_eq!(
-            sms_error_message(7),
-            "汽水限制了验证码请求，请稍后重试或改用扫码登录"
-        );
-        assert_eq!(
-            sms_error_message(16),
-            "当前客户端暂未开放手机号登录，请改用扫码登录"
-        );
-        assert_eq!(sms_error_message(1201), "验证码或手机号错误，请检查后重试");
-        assert_eq!(
-            sms_error_message(9999),
-            "汽水登录失败（错误码 9999），请稍后重试"
-        );
-    }
-
-    #[test]
-    fn device_identity_validates_each_field_independently() {
+    fn device_identity_validates_car_device_id() {
         let mut identity = DeviceIdentity {
-            passport_device_id: "1234567890123456".to_string(),
-            passport_install_id: "123456789012345".to_string(),
             car_device_id: "1234567890123456789".to_string(),
         };
         assert!(!identity.ensure_valid());
-        assert_eq!(identity.passport_device_id, "1234567890123456");
+        assert_eq!(identity.car_device_id, "1234567890123456789");
 
         let mut broken = DeviceIdentity::default();
         assert!(broken.ensure_valid());
-        assert!(is_passport_device_id(&broken.passport_device_id));
-        assert!(is_passport_install_id(&broken.passport_install_id));
         assert!(is_car_device_id(&broken.car_device_id));
         assert!(!broken.ensure_valid());
 
         let mut leading_zero = DeviceIdentity {
-            passport_device_id: "0234567890123456".to_string(),
-            passport_install_id: "123456789012345".to_string(),
-            car_device_id: "1234567890123456789".to_string(),
+            car_device_id: "0234567890123456789".to_string(),
         };
         // 首位为 0 的设备号无效，ensure_valid 会重新生成合规编号
-        assert!(!is_passport_device_id(&leading_zero.passport_device_id));
+        assert!(!is_car_device_id(&leading_zero.car_device_id));
         assert!(leading_zero.ensure_valid());
-        assert!(is_passport_device_id(&leading_zero.passport_device_id));
-        assert_ne!(leading_zero.passport_device_id, "0234567890123456");
+        assert!(is_car_device_id(&leading_zero.car_device_id));
+        assert_ne!(leading_zero.car_device_id, "0234567890123456789");
     }
 
     #[test]
-    fn cookie_jar_keeps_session_and_handles_expiry() {
-        let mut jar = CookieJar::default();
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.append(
-            reqwest::header::SET_COOKIE,
-            "sessionid=abc123; Path=/; HttpOnly".parse().unwrap(),
-        );
-        headers.append(
-            reqwest::header::SET_COOKIE,
-            "passport_csrf_token=csrf; Max-Age=3600".parse().unwrap(),
-        );
-        jar.store_from_response(&headers);
-        assert_eq!(jar.session_id().as_deref(), Some("abc123"));
-        assert!(jar.has_session_cookie());
-        let header = jar.header();
-        assert!(header.contains("sessionid=abc123"));
-        assert!(header.contains("passport_csrf_token=csrf"));
-
-        let mut expired = reqwest::header::HeaderMap::new();
-        expired.append(
-            reqwest::header::SET_COOKIE,
-            "sessionid=abc123; Max-Age=0".parse().unwrap(),
-        );
-        jar.store_from_response(&expired);
-        assert_eq!(jar.session_id(), None);
-        assert!(!jar.has_session_cookie());
+    fn existing_passport_session_credential_remains_usable() {
+        let credential: StoredCredential = serde_json::from_str(
+            r#"{"kind":"passport","cookie":"sessionid=abc123","sessionId":"abc123"}"#,
+        )
+        .expect("credential");
+        assert!(credential_is_usable(&credential));
+        match credential {
+            StoredCredential::Passport(passport) => assert_eq!(passport.cookie, "sessionid=abc123"),
+            _ => panic!("expected passport credential"),
+        }
     }
 
     #[test]
@@ -2338,28 +1807,6 @@ mod tests {
             }
             _ => panic!("expected protocol error"),
         }
-    }
-
-    #[test]
-    fn passport_user_info_fallback_keeps_display_fields_only() {
-        let info = json!({
-            "id": 7146240707408168993u64,
-            "nickname": "风宝",
-            "douyin_id": "anhe",
-            "is_vip": true,
-            "avatar_larger": {"url_list": ["https://cdn.example/a.jpg"]},
-            "ticket": "must-not-leak"
-        });
-        let profile = parse_user_info(Some(&info)).expect("profile");
-        assert_eq!(profile.uid, "7146240707408168993");
-        assert_eq!(profile.nickname, "风宝");
-        assert_eq!(profile.douyin_id, "anhe");
-        assert!(profile.is_vip);
-        assert_eq!(
-            profile.avatar_url.as_deref(),
-            Some("https://cdn.example/a.jpg")
-        );
-        assert!(parse_user_info(Some(&json!({"nickname": "缺少 ID"}))).is_none());
     }
 
     #[test]

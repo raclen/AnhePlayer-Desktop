@@ -178,47 +178,7 @@
         color: var(--color-text-secondary);
     }
 
-    &__method-switch {
-        display: flex;
-        gap: 4px;
-        padding: 3px;
-        background-color: var(--color-fill-subtle, var(--color-fill-base));
-        border: 1px solid var(--color-border-subtle);
-        border-radius: 12px;
-    }
-
-    &__method-btn {
-        flex: 1;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        height: 34px;
-        border: 1px solid transparent;
-        border-radius: 9px;
-        background: transparent;
-        color: var(--color-text-secondary);
-        font-size: 13px;
-        font-weight: 500;
-        cursor: pointer;
-        transition:
-            background-color 0.15s ease,
-            color 0.15s ease;
-
-        &:hover {
-            color: var(--color-text-primary);
-        }
-
-        &.is-active {
-            background-color: var(--color-fill-card);
-            border-color: var(--color-border-subtle);
-            color: #ff5c8a;
-            font-weight: 600;
-        }
-    }
-
-    &__qr-panel,
-    &__sms-panel {
+    &__qr-panel {
         display: flex;
         flex-direction: column;
         gap: 12px;
@@ -265,8 +225,7 @@
         text-align: center;
     }
 
-    &__qr-actions,
-    &__sms-actions {
+    &__qr-actions {
         display: flex;
         align-items: center;
         justify-content: center;
@@ -277,8 +236,7 @@
         }
     }
 
-    &__qr-hint,
-    &__sms-hint {
+    &__qr-hint {
         margin: 0;
         font-size: 12px;
         line-height: 1.6;

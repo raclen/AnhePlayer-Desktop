@@ -111,37 +111,19 @@ test('汽水二维码登录按协议创建、轮询并兑换，授权码只兑�
     });
 });
 
-test('汽水手机号登录与短信发送透传受控中文错误，不暴露原生错误正文', async () => {
-    const calls = [];
-    const bridge = accountBridge(async (command, args) => {
-        calls.push({ command, args });
-        if (command === qishuiConstants.QISHUI_COMMANDS.sendSms) {
-            throw '汽水限制了验证码请求，请稍后重试或改用扫码登录';
-        }
-        if (command === qishuiConstants.QISHUI_COMMANDS.loginSms) {
-            return { profile: PROFILE, scope: 'scope-3' };
-        }
-        return null;
-    });
-    await assert.rejects(() => bridge.sendSms('13800138000'), /汽水限制了验证码请求/);
-    assert.deepEqual(calls[0], {
-        command: qishuiConstants.QISHUI_COMMANDS.sendSms,
-        args: { mobile: '13800138000' },
-    });
-    const status = await bridge.loginSms('13800138000', '123456');
-    assert.equal(status.scope, 'scope-3');
-    assert.deepEqual(calls[1], {
-        command: qishuiConstants.QISHUI_COMMANDS.loginSms,
-        args: { mobile: '13800138000', code: '123456' },
-    });
-
-    const failing = accountBridge(async () => {
-        throw 'connect http://secret.example/?ticket=abc';
-    });
-    await assert.rejects(
-        () => failing.loginSms('13800138000', '123456'),
-        /汽水手机号登录失败，请稍后重试/,
+test('汽水登录只保留扫码命令，不再暴露手机号验证码接口', async () => {
+    assert.equal('sendSms' in qishuiConstants.QISHUI_COMMANDS, false);
+    assert.equal('loginSms' in qishuiConstants.QISHUI_COMMANDS, false);
+    assert.equal(
+        Object.values(qishuiConstants.QISHUI_COMMANDS).some((command) => /sms/i.test(command)),
+        false,
     );
+    const bridge = accountBridge(async () => null);
+    assert.equal(typeof bridge.createQr, 'function');
+    assert.equal(typeof bridge.checkQr, 'function');
+    assert.equal(typeof bridge.completeQrLogin, 'function');
+    assert.equal('sendSms' in bridge, false);
+    assert.equal('loginSms' in bridge, false);
 });
 
 test('汽水私有列表携带 expectedScope，会话失配时广播断开并抛出稳定错误码', async () => {
@@ -378,6 +360,79 @@ test('汽水搜索目录补齐 vid 与 bit_rates，且不复制 player_info', as
     assert.equal(track.bit_rates[0].extra, undefined);
     assert.equal(JSON.stringify(result).includes('private-player-token'), false);
     assert.equal(calls.length, 2);
+});
+
+test('汽水搜索逐项清洗 bit_rates，顶层空数组或无效条目回退到首个有效非空档位', async () => {
+    const lxRuntime = loadTs(path.join(src, 'infra/pluginManager/common/lxRuntime.ts'));
+    const qishuiSearch = loadTs(path.join(src, 'infra/pluginManager/worker/qishuiSearch.ts'), (name) => {
+        if (name === '../common/lxRuntime') return lxRuntime;
+        return require(name);
+    });
+    const makeTrack = (id, top, full, preview) => ({
+        base_info: { id, name: `歌曲-${id}`, duration_ms: 202052 },
+        related_info: {
+            artist_links: [{ id: '1', name: '周杰伦' }],
+            album_link: { id: 'al1', name: '叶惠美' },
+        },
+        ...(top !== undefined ? { bit_rates: top } : {}),
+        player_info: {
+            vid: `vid-${id}`,
+            ...(full !== undefined ? { full: { bit_rates: full } } : {}),
+            ...(preview !== undefined ? { preview: { bit_rates: preview } } : {}),
+            token: 'private-player-token',
+        },
+    });
+    const client = qishuiSearch.createQishuiSearchClient(async (method, url) => {
+        if (url.includes('/client/token/get/')) {
+            return {
+                status: 200,
+                data: { err_no: 0, client_token: 'token', expires_time: Math.floor(Date.now() / 1000) + 3600 },
+            };
+        }
+        return {
+            status: 200,
+            data: {
+                err_no: 0,
+                data: {
+                    result_groups: [
+                        {
+                            id: 'tracks',
+                            has_more: false,
+                            data: [
+                                makeTrack(
+                                    'empty-top',
+                                    [],
+                                    [{ br: 320000, size: 8000000, quality: 'higher', extra: 'drop' }],
+                                    [{ br: 1, quality: 'preview' }],
+                                ),
+                                makeTrack(
+                                    'invalid-top',
+                                    [null, {}, { quality: '' }],
+                                    [],
+                                    [{ br: 132231, size: 2858176, quality: 'medium', extra: 'drop' }],
+                                ),
+                                makeTrack(
+                                    'valid-top',
+                                    [{}, { br: 999000, size: 1000, quality: 'lossless', extra: 'drop' }],
+                                    [{ br: 111, quality: 'higher' }],
+                                    [],
+                                ),
+                                makeTrack('all-empty', [], [{}], [null]),
+                            ].map((track) => ({ entity: { track } })),
+                        },
+                    ],
+                },
+            },
+        };
+    });
+    const result = await client('晴天', 1);
+    const [emptyTop, invalidTop, validTop, allEmpty] = result.tracks;
+    assert.deepEqual(emptyTop.bit_rates, [{ br: 320000, size: 8000000, quality: 'higher' }]);
+    assert.deepEqual(invalidTop.bit_rates, [{ br: 132231, size: 2858176, quality: 'medium' }]);
+    assert.deepEqual(validTop.bit_rates, [{ br: 999000, size: 1000, quality: 'lossless' }]);
+    assert.equal(allEmpty.bit_rates, undefined);
+    assert.equal(JSON.stringify(result).includes('private-player-token'), false);
+    assert.equal(JSON.stringify(result).includes('extra'), false);
 });
 
 test('汽水登录二维码本地编码可生成 SVG 路径', async () => {

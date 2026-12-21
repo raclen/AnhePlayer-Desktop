@@ -145,6 +145,7 @@ interface _IAppConfig {
     'backup.webdav.autoSync': boolean;
     'backup.webdav.syncSongs': boolean;
     'backup.webdav.syncRadio': boolean;
+    'backup.webdav.syncOnlinePlaylists': boolean;
     'backup.webdav.syncLxSources': boolean;
     /** URL */
     'backup.webdav.url': string;

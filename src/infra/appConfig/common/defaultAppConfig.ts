@@ -47,6 +47,7 @@ const defaultAppConfig: IAppConfig = {
     'backup.webdav.autoSync': false,
     'backup.webdav.syncSongs': true,
     'backup.webdav.syncRadio': true,
+    'backup.webdav.syncOnlinePlaylists': true,
     'backup.webdav.syncLxSources': false,
     'normal.language': 'zh-CN',
     'customize.brandName': '',

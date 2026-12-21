@@ -4,8 +4,7 @@ export const CONTEXT_BRIDGE_KEY = '@infra/qishui-account';
 export const QISHUI_SESSION_CHANGED = 'QISHUI_SESSION_CHANGED';
 
 export function isQishuiSessionChanged(error: unknown): boolean {
-    const message =
-        typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
     return message === QISHUI_SESSION_CHANGED || message.includes(QISHUI_SESSION_CHANGED);
 }
 
@@ -15,8 +14,6 @@ export const QISHUI_COMMANDS = {
     createQr: 'qishui_login_create_qr',
     checkQr: 'qishui_login_check_qr',
     completeQr: 'qishui_login_complete',
-    sendSms: 'qishui_send_sms',
-    loginSms: 'qishui_login_sms',
     logout: 'qishui_logout',
     playlists: 'qishui_playlists',
     playlistTracks: 'qishui_playlist_tracks',

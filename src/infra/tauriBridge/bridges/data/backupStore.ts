@@ -8,6 +8,7 @@
 import { WEBDAV_BACKUP_PATH, WEBDAV_SYNC_META_STORAGE_KEY } from '@infra/backup/common/constant';
 import {
     COMPANION_MAX_LX_SOURCE_ITEMS,
+    COMPANION_MAX_ONLINE_PLAYLIST_ITEMS,
     COMPANION_MAX_RADIO_ITEMS,
     COMPANION_SYNC_PATH,
     emptyCompanionDocument,
@@ -17,18 +18,23 @@ import {
     mergeEntries,
     parseCompanionDocument,
     parseLxItems,
+    parseOnlinePlaylistItems,
     parseRadioItems,
     sectionItems,
     withSections,
     type CompanionDocument,
+    type CompanionSection,
     type IParsedSection,
     type ISyncEntry,
 } from '@infra/backup/common/companionSync';
 import {
     applyLxEntries,
+    applyOnlinePlaylistEntries,
     applyRadioEntries,
     readLocalLxSection,
+    readLocalOnlinePlaylistSection,
     readLocalRadioSection,
+    subscribeOnlinePlaylistChange,
 } from '@infra/backup/renderer/companionData';
 import { parseBackupData, type IParsedBackup } from '@infra/backup/common/restoreValidation';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
@@ -68,12 +74,13 @@ interface IStoredSyncMeta {
     sectionBases?: Record<string, Record<string, string>>;
 }
 
-type CompanionSectionKey = 'domesticRadio' | 'lxSources';
+type CompanionSectionKey = CompanionSection;
 
 interface ICompanionOutcome {
     direction: WebDavSyncDirection;
     bases: Record<string, Record<string, string>>;
     radioCount: number;
+    onlinePlaylistsCount: number;
     lxSourcesCount: number;
     conflictsCount: number;
 }
@@ -273,6 +280,7 @@ class BackupStore {
                 if (
                     patch['backup.webdav.syncSongs'] !== undefined ||
                     patch['backup.webdav.syncRadio'] !== undefined ||
+                    patch['backup.webdav.syncOnlinePlaylists'] !== undefined ||
                     patch['backup.webdav.syncLxSources'] !== undefined
                 ) {
                     this.scheduleAutoSyncIfReady(300);
@@ -285,6 +293,13 @@ class BackupStore {
             subscribeRadioFavoriteChange(() => {
                 this.handleLocalSheetsMutated();
             });
+            try {
+                await subscribeOnlinePlaylistChange(() => {
+                    this.handleLocalSheetsMutated();
+                });
+            } catch (e) {
+                console.error('[backup] online playlist listener error:', e);
+            }
             const pluginBridge = (window as any)[PLUGIN_BRIDGE_KEY];
             pluginBridge?.onPluginListChanged?.(() => {
                 this.handleLocalSheetsMutated();
@@ -417,6 +432,7 @@ class BackupStore {
                 sheetsCount,
                 songsCount,
                 radioCount: companion.radioCount,
+                onlinePlaylistsCount: companion.onlinePlaylistsCount,
                 lxSourcesCount: companion.lxSourcesCount,
                 conflictsCount: companion.conflictsCount,
             };
@@ -479,6 +495,7 @@ class BackupStore {
             return {
                 ...result,
                 radioCount: companion.radioCount,
+                onlinePlaylistsCount: companion.onlinePlaylistsCount,
                 lxSourcesCount: companion.lxSourcesCount,
                 conflictsCount: companion.conflictsCount,
             };
@@ -592,6 +609,8 @@ class BackupStore {
     private enabledCompanionSections(): CompanionSectionKey[] {
         const sections: CompanionSectionKey[] = [];
         if (this.config['backup.webdav.syncRadio'] ?? true) sections.push('domesticRadio');
+        if (this.config['backup.webdav.syncOnlinePlaylists'] ?? true)
+            sections.push('onlinePlaylists');
         // 脚本可能包含私有令牌，默认关闭，只有用户明确开启才读写该分区。
         if (this.config['backup.webdav.syncLxSources'] ?? false) sections.push('lxSources');
         return sections;
@@ -601,9 +620,15 @@ class BackupStore {
         const parsed =
             section === 'domesticRadio'
                 ? await readLocalRadioSection()
-                : await readLocalLxSection();
+                : section === 'onlinePlaylists'
+                  ? await readLocalOnlinePlaylistSection()
+                  : await readLocalLxSection();
         const limit =
-            section === 'domesticRadio' ? COMPANION_MAX_RADIO_ITEMS : COMPANION_MAX_LX_SOURCE_ITEMS;
+            section === 'domesticRadio'
+                ? COMPANION_MAX_RADIO_ITEMS
+                : section === 'onlinePlaylists'
+                  ? COMPANION_MAX_ONLINE_PLAYLIST_ITEMS
+                  : COMPANION_MAX_LX_SOURCE_ITEMS;
         if (parsed.entries.length > limit)
             throw new Error('要同步的条目超过数量限制，请减少后重试');
         return parsed;
@@ -615,9 +640,9 @@ class BackupStore {
     ): IParsedSection | null {
         const items = sectionItems(document, section);
         if (items === undefined) return null;
-        return section === 'domesticRadio'
-            ? parseRadioItems(items, isDomesticRadioId)
-            : parseLxItems(items);
+        if (section === 'domesticRadio') return parseRadioItems(items, isDomesticRadioId);
+        if (section === 'onlinePlaylists') return parseOnlinePlaylistItems(items);
+        return parseLxItems(items);
     }
 
     private async applyCompanionEntries(
@@ -625,6 +650,7 @@ class BackupStore {
         entries: ISyncEntry[],
     ): Promise<void> {
         if (section === 'domesticRadio') await applyRadioEntries(entries);
+        else if (section === 'onlinePlaylists') await applyOnlinePlaylistEntries(entries);
         else await applyLxEntries(entries);
     }
 
@@ -661,6 +687,7 @@ class BackupStore {
                 direction: 'noop',
                 bases: previousBases,
                 radioCount: 0,
+                onlinePlaylistsCount: 0,
                 lxSourcesCount: 0,
                 conflictsCount: 0,
             };
@@ -672,6 +699,7 @@ class BackupStore {
         const localToApply = new Map<CompanionSectionKey, ISyncEntry[]>();
         let conflicts = 0;
         let radioCount = 0;
+        let onlinePlaylistsCount = 0;
         let lxSourcesCount = 0;
         let remoteChanged = false;
 
@@ -693,6 +721,7 @@ class BackupStore {
                 conflicts += outcome.conflicts;
             }
             if (section === 'domesticRadio') radioCount = merged.length;
+            else if (section === 'onlinePlaylists') onlinePlaylistsCount = merged.length;
             else lxSourcesCount = merged.length;
             if (!equalFingerprints(local.entries, merged)) localToApply.set(section, merged);
             if (!remote || !equalFingerprints(remote.entries, merged)) {
@@ -721,6 +750,7 @@ class BackupStore {
             direction,
             bases: nextBases,
             radioCount,
+            onlinePlaylistsCount,
             lxSourcesCount,
             conflictsCount: conflicts,
         };
@@ -735,6 +765,7 @@ class BackupStore {
                 direction: 'push',
                 bases: {},
                 radioCount: 0,
+                onlinePlaylistsCount: 0,
                 lxSourcesCount: 0,
                 conflictsCount: 0,
             };
@@ -744,6 +775,7 @@ class BackupStore {
         const replacements: Partial<Record<CompanionSectionKey, Record<string, unknown>[]>> = {};
         let conflicts = 0;
         let radioCount = 0;
+        let onlinePlaylistsCount = 0;
         let lxSourcesCount = 0;
         let changed = remoteDocument === null;
 
@@ -761,6 +793,7 @@ class BackupStore {
                   };
             conflicts += outcome.conflicts;
             if (section === 'domesticRadio') radioCount = outcome.entries.length;
+            else if (section === 'onlinePlaylists') onlinePlaylistsCount = outcome.entries.length;
             else lxSourcesCount = outcome.entries.length;
             if (!remote || !equalFingerprints(remote.entries, outcome.entries)) {
                 replacements[section] = itemsFromEntries(
@@ -778,6 +811,7 @@ class BackupStore {
             direction: 'push',
             bases: {},
             radioCount,
+            onlinePlaylistsCount,
             lxSourcesCount,
             conflictsCount: conflicts,
         };
@@ -795,6 +829,7 @@ class BackupStore {
                 direction: 'noop',
                 bases: previousBases,
                 radioCount: 0,
+                onlinePlaylistsCount: 0,
                 lxSourcesCount: 0,
                 conflictsCount: 0,
             };
@@ -806,6 +841,7 @@ class BackupStore {
                 direction: 'noop',
                 bases: previousBases,
                 radioCount: 0,
+                onlinePlaylistsCount: 0,
                 lxSourcesCount: 0,
                 conflictsCount: 0,
             };
@@ -813,6 +849,7 @@ class BackupStore {
         const nextBases = { ...previousBases };
         let conflicts = 0;
         let radioCount = 0;
+        let onlinePlaylistsCount = 0;
         let lxSourcesCount = 0;
         for (const section of sections) {
             const remote = this.parseRemoteCompanionSection(document, section);
@@ -829,6 +866,7 @@ class BackupStore {
                     : mergeEntries(local.entries, remote.entries, undefined);
             conflicts += outcome.conflicts;
             if (section === 'domesticRadio') radioCount = outcome.entries.length;
+            else if (section === 'onlinePlaylists') onlinePlaylistsCount = outcome.entries.length;
             else lxSourcesCount = outcome.entries.length;
             if (!equalFingerprints(local.entries, outcome.entries)) {
                 await this.applyCompanionEntries(section, outcome.entries);
@@ -840,6 +878,7 @@ class BackupStore {
             direction: 'noop',
             bases: nextBases,
             radioCount,
+            onlinePlaylistsCount,
             lxSourcesCount,
             conflictsCount: conflicts,
         };
@@ -1001,6 +1040,7 @@ class BackupStore {
                 sheetsCount: finalSheets.length,
                 songsCount,
                 radioCount: companion.radioCount,
+                onlinePlaylistsCount: companion.onlinePlaylistsCount,
                 lxSourcesCount: companion.lxSourcesCount,
                 conflictsCount: companion.conflictsCount,
             };

@@ -305,13 +305,11 @@ pub fn run() {
             qq_recommendations,
             qq_playlists,
             qq_playlist_songs,
-            // 汽水音乐账号（车机扫码 / 手机号登录与只读歌单）
+            // 汽水音乐账号（车机扫码与只读歌单）
             commands::qishui::qishui_session,
             commands::qishui::qishui_login_create_qr,
             commands::qishui::qishui_login_check_qr,
             commands::qishui::qishui_login_complete,
-            commands::qishui::qishui_send_sms,
-            commands::qishui::qishui_login_sms,
             commands::qishui::qishui_logout,
             commands::qishui::qishui_playlists,
             commands::qishui::qishui_playlist_tracks,

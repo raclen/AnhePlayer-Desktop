@@ -55,8 +55,6 @@ export interface IQishuiAccountBridge {
     createQr(): Promise<IQishuiQrTicket>;
     checkQr(token: string): Promise<IQishuiQrCheck>;
     completeQrLogin(authCode: string): Promise<IQishuiAccountStatus>;
-    sendSms(mobile: string): Promise<void>;
-    loginSms(mobile: string, code: string): Promise<IQishuiAccountStatus>;
     logout(): Promise<boolean>;
     getPlaylists(collected: boolean, expectedScope: string): Promise<IQishuiPlaylistPage>;
     getPlaylistTracks(

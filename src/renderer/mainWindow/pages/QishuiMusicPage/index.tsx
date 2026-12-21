@@ -6,7 +6,6 @@ import {
     useMemo,
     useRef,
     useState,
-    type FormEvent,
     type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -19,7 +18,6 @@ import {
     LogOut,
     QrCode,
     RotateCw,
-    Smartphone,
     User,
 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
@@ -30,7 +28,6 @@ import { createQrMatrix, qrMatrixToSvgPath } from '@renderer/common/qr';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
-import { Input } from '../../components/ui/Input';
 import MediaGrid, { type IMediaGridItem } from '../../components/ui/MediaGrid';
 import { SongToolbar } from '../../components/ui/SongToolbar';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
@@ -42,7 +39,6 @@ import { DownloadButton } from '../../components/business/DownloadButton';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import './index.scss';
 
-type LoginMethod = 'qr' | 'sms';
 type PlaylistScope = 'created' | 'collected';
 
 interface PlaylistGridItem extends IMediaGridItem {
@@ -59,7 +55,6 @@ interface PlaylistDetail {
 
 const LOGIN_POLL_INTERVAL_MS = 2500;
 const LOGIN_POLL_FAILURE_LIMIT = 5;
-const SMS_COOLDOWN_SECONDS = 60;
 /** 歌单全量拉取最大页数保护，防止上游游标异常导致无限循环 */
 const MAX_PLAYLIST_TRACK_PAGES = 500;
 
@@ -141,20 +136,12 @@ export default function QishuiMusicPage() {
     const scope = accountStatus.scope ?? '';
     const profile = accountStatus.profile;
 
-    // ── 登录状态（手机号与验证码只存在页面内存） ──
-    const [loginMethod, setLoginMethod] = useState<LoginMethod>('qr');
+    // ── 扫码登录状态 ──
     const [qrTicket, setQrTicket] = useState<IQishuiQrTicket | null>(null);
     const [qrBusy, setQrBusy] = useState(false);
     const [qrMessage, setQrMessage] = useState('');
     const [loginError, setLoginError] = useState<string | null>(null);
-    const [mobile, setMobile] = useState('');
-    const [smsCode, setSmsCode] = useState('');
-    const [smsBusy, setSmsBusy] = useState(false);
-    const [smsCooldown, setSmsCooldown] = useState(0);
-    const [smsMessage, setSmsMessage] = useState('');
     const loginSeqRef = useRef(0);
-    const cooldownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const smsTicketMobileRef = useRef('');
     const [isLoggingOut, setIsLoggingOut] = useState(false);
 
     // ── 歌单与歌单详情 ──
@@ -184,31 +171,6 @@ export default function QishuiMusicPage() {
         setQrBusy(false);
         setQrMessage('');
         setLoginError(null);
-        setSmsBusy(false);
-        setSmsMessage('');
-        smsTicketMobileRef.current = '';
-    }, []);
-
-    const stopCooldown = useCallback(() => {
-        if (cooldownTimerRef.current) {
-            clearInterval(cooldownTimerRef.current);
-            cooldownTimerRef.current = null;
-        }
-        setSmsCooldown(0);
-    }, []);
-
-    const startCooldown = useCallback(() => {
-        if (cooldownTimerRef.current) clearInterval(cooldownTimerRef.current);
-        const deadline = Date.now() + SMS_COOLDOWN_SECONDS * 1000;
-        setSmsCooldown(SMS_COOLDOWN_SECONDS);
-        cooldownTimerRef.current = setInterval(() => {
-            const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-            setSmsCooldown(remaining);
-            if (remaining <= 0) {
-                if (cooldownTimerRef.current) clearInterval(cooldownTimerRef.current);
-                cooldownTimerRef.current = null;
-            }
-        }, 1000);
     }, []);
 
     useEffect(
@@ -216,24 +178,19 @@ export default function QishuiMusicPage() {
             loginSeqRef.current++;
             playlistSeqRef.current++;
             detailSeqRef.current++;
-            if (cooldownTimerRef.current) clearInterval(cooldownTimerRef.current);
         },
         [],
     );
 
-    // 登录、换号和退出都不保留上一次输入的手机号与验证码。
+    // 登录、换号和退出时清理上一次扫码状态。
     const previousLoginScopeRef = useRef(scope);
     useLayoutEffect(() => {
         if (previousLoginScopeRef.current === scope) return;
         previousLoginScopeRef.current = scope;
-        setMobile('');
-        setSmsCode('');
         setQrTicket(null);
         setQrMessage('');
         setLoginError(null);
-        setSmsMessage('');
-        stopCooldown();
-    }, [scope, stopCooldown]);
+    }, [scope]);
 
     const clearLists = useCallback(() => {
         playlistSeqRef.current++;
@@ -457,72 +414,6 @@ export default function QishuiMusicPage() {
         }
     }, [qrBusy, t]);
 
-    const sendSms = useCallback(async () => {
-        if (!/^1[0-9]{10}$/.test(mobile)) {
-            setLoginError(t('qishui.mobile_invalid'));
-            return;
-        }
-        if (smsBusy || smsCooldown > 0) return;
-        const request = ++loginSeqRef.current;
-        setQrTicket(null);
-        setSmsBusy(true);
-        setSmsMessage(t('qishui.sms_sending'));
-        setLoginError(null);
-        try {
-            await qishuiAccount.sendSms(mobile);
-            if (request !== loginSeqRef.current) return;
-            smsTicketMobileRef.current = mobile;
-            setSmsBusy(false);
-            setSmsMessage(t('qishui.sms_sent'));
-            startCooldown();
-        } catch (error) {
-            if (request !== loginSeqRef.current) return;
-            setSmsBusy(false);
-            setSmsMessage('');
-            setLoginError(messageOf(error, t('qishui.sms_send_failed')));
-        }
-    }, [mobile, smsBusy, smsCooldown, startCooldown, t]);
-
-    const loginSms = useCallback(async () => {
-        if (!/^1[0-9]{10}$/.test(mobile) || !/^[0-9]{6}$/.test(smsCode)) {
-            setLoginError(t('qishui.sms_invalid_input'));
-            return;
-        }
-        if (smsBusy) return;
-        if (!smsTicketMobileRef.current || smsTicketMobileRef.current !== mobile) {
-            setLoginError(t('qishui.sms_send_first'));
-            return;
-        }
-        const request = ++loginSeqRef.current;
-        setQrTicket(null);
-        setSmsBusy(true);
-        setSmsMessage(t('qishui.sms_logging_in'));
-        setLoginError(null);
-        try {
-            const status = await qishuiAccount.loginSms(mobile, smsCode);
-            if (request !== loginSeqRef.current) return;
-            if (!status.connected) throw new Error(t('qishui.login_failed'));
-            smsTicketMobileRef.current = '';
-            stopCooldown();
-            setSmsBusy(false);
-            setSmsMessage('');
-        } catch (error) {
-            if (request !== loginSeqRef.current) return;
-            setSmsBusy(false);
-            setSmsMessage('');
-            setLoginError(messageOf(error, t('qishui.login_failed')));
-        }
-    }, [mobile, smsCode, smsBusy, stopCooldown, t]);
-
-    const handleMethodChange = useCallback(
-        (method: LoginMethod) => {
-            if (method === loginMethod) return;
-            cancelLogin();
-            setLoginMethod(method);
-        },
-        [cancelLogin, loginMethod],
-    );
-
     const handleLogout = useCallback(async () => {
         if (isLoggingOut) return;
         setIsLoggingOut(true);
@@ -659,124 +550,42 @@ export default function QishuiMusicPage() {
             </div>
             <p className="p-qishui-music__login-note">{t('qishui.login_note')}</p>
 
-            <div className="p-qishui-music__method-switch" role="tablist">
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={loginMethod === 'qr'}
-                    className={`p-qishui-music__method-btn${loginMethod === 'qr' ? ' is-active' : ''}`}
-                    onClick={() => handleMethodChange('qr')}
-                >
-                    <QrCode size={14} />
-                    {t('qishui.method_qr')}
-                </button>
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={loginMethod === 'sms'}
-                    className={`p-qishui-music__method-btn${loginMethod === 'sms' ? ' is-active' : ''}`}
-                    onClick={() => handleMethodChange('sms')}
-                >
-                    <Smartphone size={14} />
-                    {t('qishui.method_sms')}
-                </button>
-            </div>
-
-            {loginMethod === 'qr' ? (
-                <div className="p-qishui-music__qr-panel">
-                    {qrTicket ? (
-                        <QishuiQrImage ticket={qrTicket} />
-                    ) : (
-                        <div className="p-qishui-music__qr-placeholder">
-                            <QrCode size={52} strokeWidth={1.5} />
-                            <span>{t('qishui.qr_placeholder')}</span>
-                        </div>
+            <div className="p-qishui-music__qr-panel">
+                {qrTicket ? (
+                    <QishuiQrImage ticket={qrTicket} />
+                ) : (
+                    <div className="p-qishui-music__qr-placeholder">
+                        <QrCode size={52} strokeWidth={1.5} />
+                        <span>{t('qishui.qr_placeholder')}</span>
+                    </div>
+                )}
+                <div className="p-qishui-music__qr-actions">
+                    <Button
+                        variant="primary"
+                        size="md"
+                        icon={<QrCode size={16} />}
+                        loading={qrBusy}
+                        onClick={() => void createQr()}
+                    >
+                        {qrTicket ? t('qishui.qr_regenerate') : t('qishui.qr_create')}
+                    </Button>
+                    {qrTicket && (
+                        <Button variant="secondary" size="md" onClick={cancelLogin}>
+                            {t('qishui.qr_cancel')}
+                        </Button>
                     )}
-                    <div className="p-qishui-music__qr-actions">
-                        <Button
-                            variant="primary"
-                            size="md"
-                            icon={<QrCode size={16} />}
-                            loading={qrBusy}
-                            onClick={() => void createQr()}
-                        >
-                            {qrTicket ? t('qishui.qr_regenerate') : t('qishui.qr_create')}
-                        </Button>
-                        {qrTicket && (
-                            <Button variant="secondary" size="md" onClick={cancelLogin}>
-                                {t('qishui.qr_cancel')}
-                            </Button>
-                        )}
-                    </div>
-                    <p className="p-qishui-music__qr-hint">{t('qishui.qr_hint')}</p>
                 </div>
-            ) : (
-                <form
-                    className="p-qishui-music__sms-panel"
-                    onSubmit={(event: FormEvent) => {
-                        event.preventDefault();
-                        void loginSms();
-                    }}
-                >
-                    <Input
-                        prefix={<Smartphone size={14} />}
-                        placeholder={t('qishui.mobile_placeholder')}
-                        value={mobile}
-                        inputMode="numeric"
-                        maxLength={11}
-                        disabled={smsBusy}
-                        onChange={(event) =>
-                            setMobile(event.target.value.replace(/[^0-9]/g, '').slice(0, 11))
-                        }
-                    />
-                    <Input
-                        prefix={<KeyRound size={14} />}
-                        placeholder={t('qishui.sms_code_placeholder')}
-                        value={smsCode}
-                        inputMode="numeric"
-                        maxLength={6}
-                        disabled={smsBusy}
-                        onChange={(event) =>
-                            setSmsCode(event.target.value.replace(/[^0-9]/g, '').slice(0, 6))
-                        }
-                    />
-                    <div className="p-qishui-music__sms-actions">
-                        <Button
-                            type="button"
-                            variant="secondary"
-                            size="md"
-                            disabled={!/^1[0-9]{10}$/.test(mobile) || smsBusy || smsCooldown > 0}
-                            onClick={() => void sendSms()}
-                        >
-                            {smsCooldown > 0
-                                ? t('qishui.sms_resend', { count: smsCooldown })
-                                : t('qishui.sms_send')}
-                        </Button>
-                        <Button
-                            type="submit"
-                            variant="primary"
-                            size="md"
-                            loading={smsBusy}
-                            disabled={!/^1[0-9]{10}$/.test(mobile) || !/^[0-9]{6}$/.test(smsCode)}
-                        >
-                            {t('qishui.sms_login')}
-                        </Button>
-                    </div>
-                    <p className="p-qishui-music__sms-hint">{t('qishui.sms_hint')}</p>
-                </form>
-            )}
+                <p className="p-qishui-music__qr-hint">{t('qishui.qr_hint')}</p>
+            </div>
 
             {(qrBusy || qrMessage) && (
                 <div className="p-qishui-music__login-status" role="status">
                     {qrMessage}
                 </div>
             )}
-            {(smsMessage || loginError) && (
-                <div
-                    className={`p-qishui-music__login-status${loginError ? ' is-error' : ''}`}
-                    role={loginError ? 'alert' : 'status'}
-                >
-                    {loginError ?? smsMessage}
+            {loginError && (
+                <div className="p-qishui-music__login-status is-error" role="alert">
+                    {loginError}
                 </div>
             )}
             <div className="p-qishui-music__secure-hint">

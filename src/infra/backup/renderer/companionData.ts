@@ -3,13 +3,21 @@ import {
     isDomesticRadioId,
     type IRadioStation,
 } from '@common/radioBrowser';
+import { safeParse } from '@common/safeSerialize';
 import { getRadioFavoritesSnapshot, replaceRadioFavorites } from '@infra/radio/favorites';
+import { musicSheetStore } from '@infra/tauriBridge/bridges/data/musicSheetStore';
 import { CONTEXT_BRIDGE_KEY as PLUGIN_BRIDGE_KEY } from '@infra/pluginManager/common/constant';
+import type { IStarredSheetItem } from '@appTypes/infra/musicSheet';
 import {
     makeLxEntry,
+    makeOnlinePlaylistEntry,
     lxPayload,
+    onlinePlaylistKey,
+    onlinePlaylistPayload,
     parseRadioItems,
     radioFields,
+    type IOnlinePlaylistFields,
+    type IOnlinePlaylistPayload,
     type IParsedSection,
     type ISyncEntry,
 } from '../common/companionSync';
@@ -93,6 +101,145 @@ export async function applyRadioEntries(entries: ISyncEntry[]): Promise<void> {
         } as IRadioStation);
     }
     await replaceRadioFavorites(DOMESTIC_RADIO_PLATFORM, next);
+}
+
+/**
+ * 读取 PC 已收藏（星标）的公开在线歌单。
+ *
+ * 复用 music-sheet.json 中的 starred 列表：标题、封面、星标时间来自条目本身，
+ * 创建者/简介与曲目总数从 starSheet 保存的原始歌单元数据读取；不带出曲目明细或其他扩展字段。
+ */
+export async function readLocalOnlinePlaylistSection(): Promise<IParsedSection> {
+    const starred = await musicSheetStore.getStarredSheets();
+    const entries = starred
+        .map((item) => makeOnlinePlaylistEntry(starredSheetOnlineFields(item)))
+        .filter((entry): entry is ISyncEntry => entry !== null);
+    entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return { entries, passthrough: [] };
+}
+
+/**
+ * 把合并后的公开在线歌单收藏写回 PC 星标列表。
+ * 仅移除/更新本端可识别的在线歌单，未识别的平台星标条目保持原样。
+ */
+export async function applyOnlinePlaylistEntries(entries: ISyncEntry[]): Promise<void> {
+    const targets = entries
+        .map((entry) => {
+            const payload = onlinePlaylistPayload(entry);
+            if (!payload) return null;
+            const canonical = makeOnlinePlaylistEntry(payload);
+            if (!canonical) return null;
+            return { key: canonical.key, fingerprint: canonical.fingerprint, payload };
+        })
+        .filter((target): target is NonNullable<typeof target> => target !== null);
+    const targetByKey = new Map(targets.map((target) => [target.key, target]));
+    const current = await musicSheetStore.getStarredSheets();
+    const currentByKey = new Map<string, { item: IStarredSheetItem; fingerprint: string }>();
+    for (const item of current) {
+        const entry = makeOnlinePlaylistEntry(starredSheetOnlineFields(item));
+        if (!entry || currentByKey.has(entry.key)) continue;
+        currentByKey.set(entry.key, { item, fingerprint: entry.fingerprint });
+    }
+
+    const removals: Array<{ platform: string; id: string }> = [];
+    const upserts: IMusic.IMusicSheetItem[] = [];
+    for (const [key, existing] of currentByKey) {
+        if (!targetByKey.has(key)) {
+            removals.push({ platform: existing.item.platform, id: existing.item.id });
+        }
+    }
+    for (const target of targets) {
+        const existing = currentByKey.get(target.key);
+        if (existing && existing.fingerprint === target.fingerprint) continue;
+        upserts.push(onlinePlaylistSheet(target.payload));
+    }
+    if (!removals.length && !upserts.length) return;
+
+    // 渲染层单例持有星标列表的 React/Jotai 状态，需要等桥接注册后再动态加载。
+    const { default: musicSheet } = await import('@infra/musicSheet/renderer');
+    for (const removal of removals) {
+        await musicSheet.unstarMusicSheet(removal);
+    }
+    for (const sheet of upserts) {
+        await musicSheet.starMusicSheet(sheet);
+    }
+
+    // 渲染层入口会吞掉存储异常，这里回读内存数据确认合并结果已真正应用。
+    const after = await musicSheetStore.getStarredSheets();
+    const afterKeys = new Set<string>();
+    for (const item of after) {
+        const entry = makeOnlinePlaylistEntry(starredSheetOnlineFields(item));
+        if (entry) afterKeys.add(entry.key);
+    }
+    for (const key of targetByKey.keys()) {
+        if (!afterKeys.has(key)) throw new Error('在线歌单收藏写入失败');
+    }
+    for (const removal of removals) {
+        const key = onlinePlaylistKey(removal.platform, removal.id);
+        if (afterKeys.has(key)) throw new Error('在线歌单收藏删除失败');
+    }
+}
+
+/** 订阅星标远程歌单变化，供 WebDAV 自动同步使用。 */
+export async function subscribeOnlinePlaylistChange(listener: () => void): Promise<() => void> {
+    const { default: musicSheet } = await import('@infra/musicSheet/renderer');
+    return musicSheet.subscribeStarredChange(listener);
+}
+
+interface IStarredSyncMarker {
+    subtitle?: unknown;
+    bookmarkedAt?: unknown;
+}
+
+function starredSheetOnlineFields(item: IStarredSheetItem): IOnlinePlaylistFields {
+    const parsed = safeParse<unknown>(item.raw);
+    const raw = isRecord(parsed) ? parsed : {};
+    const marker = isRecord(raw.__companionSync)
+        ? (raw.__companionSync as IStarredSyncMarker)
+        : null;
+    const markerSubtitle =
+        marker && typeof marker.subtitle === 'string' ? marker.subtitle : undefined;
+    const artist = readText(raw.artist);
+    const description = readText(raw.description);
+    const subtitle = markerSubtitle ?? (artist ? `创建者：${artist}` : description);
+    const markerBookmarkedAt =
+        marker && typeof marker.bookmarkedAt === 'number' && Number.isFinite(marker.bookmarkedAt)
+            ? Math.max(0, Math.trunc(marker.bookmarkedAt))
+            : undefined;
+    return {
+        sourceId: item.platform,
+        playlistId: item.id,
+        name: readText(item.title) || readText(raw.title),
+        coverUrl: readText(item.artwork) || readText(raw.artwork) || undefined,
+        subtitle,
+        songCount: typeof raw.worksNum === 'number' ? raw.worksNum : undefined,
+        bookmarkedAt: markerBookmarkedAt ?? item.starredAt,
+    };
+}
+
+function onlinePlaylistSheet(payload: IOnlinePlaylistPayload): IMusic.IMusicSheetItem {
+    const sheet: IMusic.IMusicSheetItem & {
+        __companionSync?: { subtitle: string; bookmarkedAt: number };
+    } = {
+        platform: payload.sourceId,
+        id: payload.playlistId,
+        title: payload.name,
+        __companionSync: {
+            subtitle: payload.subtitle,
+            bookmarkedAt: payload.bookmarkedAt,
+        },
+    };
+    if (payload.coverUrl) sheet.artwork = payload.coverUrl;
+    if (payload.songCount !== undefined) sheet.worksNum = payload.songCount;
+    return sheet;
+}
+
+function readText(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export async function readLocalLxSection(): Promise<IParsedSection> {

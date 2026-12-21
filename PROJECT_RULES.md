@@ -520,25 +520,24 @@ QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传�
 
 **适用范围**：QQ / 网易云等官方账号入口与独立扩展功能设置。
 
-### 3.9.1 汽水音乐账号专区（车机扫码 / 手机号登录）
+### 3.9.1 汽水音乐账号专区（仅车机扫码）
 
-**触发信号**：修改汽水音乐账号登录、凭据存储、账号歌单或扩展功能中的汽水开关。
+**触发信号**：修改汽水音乐扫码登录、凭据存储、账号歌单或扩展功能中的汽水开关。
 
-**根因/约束**：汽水扫码走车机开放平台协议（抖音 OAuth + ticket-guard），手机号登录走 PC passport；两套协议版本口径不同，账号凭据只能保存在原生侧加密存储，不能进入前端、日志、错误提示或歌单/队列模型。账号专区默认隐藏，老用户也需要一次「汽水入口默认隐藏」的合并。
+**根因/约束**：汽水账号只开放车机扫码登录，使用抖音 OAuth + ticket-guard；不得恢复手机号验证码登录或 PC passport 短信接口。账号凭据只能保存在原生侧加密存储，不能进入前端、日志、错误提示或歌单/队列模型。账号专区默认隐藏，老用户也需要一次「汽水入口默认隐藏」的合并。
 
 **正确做法**：
 
 1. 扫码：`open.douyin.com/oauth/get_qrcode` + `check_qrcode`（aid=1128、车机客户端标识、`app_identity=md5("com.luna.music.car")`），抖音 App 确认后 `auth_code` → `open.qishui.com/api/luna/v1/platform/access/code/get/` 换 access_code → `open-client.douyin.com/passport/open/get_access_ticket/` 换 ticket-guard 凭据（P-256 CSR，`ring` 签名），之后 `/me/*` 账号接口带 `access-token` 与 `bd-ticket-guard-*` 请求头。二维码优先展示上游 `qrcode` PNG，退回本地渲染 `qrcode_index_url`（`src/renderer/common/qr`，MIT toqr）。
-2. 手机号：`send_code` / `sms_login` 使用 `+86 空格 手机号`、`mix_mode=1`、`fixed_mix_mode=1`，`mobile/type/code` 按 UTF-8 字节 XOR5 转十六进制；表单带 `x-ss-stub=MD5(form)`、`msToken`、portrait/trace 头。passport 设备身份（16 位 / 15 位）与车机 19 位 device_id 持久化复用，退出登录不清除。
-3. 存储：Windows 用当前用户 DPAPI（`windows-sys`），其他平台用本机密钥文件 + AES-256-GCM（`ring`）；文件为 `<config>/AnhePlayer/qishui_account.json`，`protected` 字段带 `dpapi:` / `aes:` 前缀。资料与 scope 明文保存，凭据字段不写日志、不返回前端；错误信息统一为受控中文提示。
-4. 歌单：创建 / 收藏列表走当前用户授权；车机 `/playlist/detail/` 是官方公共目录，只用匿名客户端令牌（内存缓存，失效刷新一次），私密、可见性未知与「我喜欢」仅在 `common_params.user_id` 附本人 ID。普通车机歌单首页 cursor 从 `"0"` 开始，后续沿用上游游标；列表缺失、曲目无法识别或分页未前进不是空歌单。只保留目录字段（`vid`、`bit_rates` 等），不复制 `player_info`、`preview`、`url`、`token`。
-5. 前端：`src/infra/qishuiAccount` + `qishuiAccountBridge`，所有私有列表带 `expectedScope`，渲染层叠加会话代数与请求序号丢弃迟到响应；`QISHUI_SESSION_CHANGED` 触发刷新并清空旧账号列表。
-6. 入口：默认 `hiddenNavItems` 包含 `qishui-music`；老用户由 `customize.hiddenQishuiNavApplied` 一次性标记补入默认隐藏，用户手动开启后不再被覆盖。设置 → 扩展功能中的汽水开关（开=显示）控制侧栏入口，关闭入口不退出账号、不清除数据。
-7. 播放：账号歌单曲目统一为 `platform=qs`、ID `qs_<原始数字 ID>`，`raw` 为脚本兼容目录 track；洛雪沙箱对 `qs`/`qishui` 来源键统一保留原始数字 ID（字符串），平台匹配与搜索目录（`vid`/`bit_rates`）同步兼容两种来源键。
+2. 存储：Windows 用当前用户 DPAPI（`windows-sys`），其他平台用本机密钥文件 + AES-256-GCM（`ring`）；文件为 `<config>/AnhePlayer/qishui_account.json`，`protected` 字段带 `dpapi:` / `aes:` 前缀。资料与 scope 明文保存，凭据字段不写日志、不返回前端；错误信息统一为受控中文提示。
+3. 歌单：创建 / 收藏列表走当前用户授权；车机 `/playlist/detail/` 是官方公共目录，只用匿名客户端令牌（内存缓存，失效刷新一次），私密、可见性未知与「我喜欢」仅在 `common_params.user_id` 附本人 ID。普通车机歌单首页 cursor 从 `"0"` 开始，后续沿用上游游标；列表缺失、曲目无法识别或分页未前进不是空歌单。只保留目录字段（`vid`、`bit_rates` 等），不复制 `player_info`、`preview`、`url`、`token`。
+4. 前端：`src/infra/qishuiAccount` + `qishuiAccountBridge`，所有私有列表带 `expectedScope`，渲染层叠加会话代数与请求序号丢弃迟到响应；`QISHUI_SESSION_CHANGED` 触发刷新并清空旧账号列表。
+5. 入口：默认 `hiddenNavItems` 包含 `qishui-music`；老用户由 `customize.hiddenQishuiNavApplied` 一次性标记补入默认隐藏，用户手动开启后不再被覆盖。设置 → 扩展功能中的汽水开关（开=显示）控制侧栏入口，关闭入口不退出账号、不清除数据。
+6. 播放：账号歌单曲目统一为 `platform=qs`、ID `qs_<原始数字 ID>`，`raw` 为脚本兼容目录 track；洛雪沙箱对 `qs`/`qishui` 来源键统一保留原始数字 ID（字符串），平台匹配与搜索目录（`vid`/`bit_rates`）同步兼容两种来源键。
 
-**验证方式**：`node --test scripts/qishui-account.test.cjs`、`node --test scripts/lx-worker.test.cjs`、`pnpm exec tsc --noEmit`、`pnpm build:tauri-prepare`、`cargo check`/`cargo test --lib -- commands::qishui::tests commands::qishui_parse::tests commands::qishui_protocol::tests`。真实扫码、短信验证码、账号歌单读取与安装版播放由主人验收，不把前端构建当作授权或播放成功。
+**验证方式**：`node --test scripts/qishui-account.test.cjs`、`node --test scripts/lx-worker.test.cjs`、`pnpm exec tsc --noEmit`、`pnpm build:tauri-prepare`、`cargo check`/`cargo test --lib -- commands::qishui::tests commands::qishui_parse::tests commands::qishui_protocol::tests`。真实扫码、账号歌单读取与安装版播放由主人验收，不把前端构建当作授权或播放成功。
 
-**适用范围**：汽水音乐账号专区、凭据存储、账号歌单与扩展功能中的汽水入口。
+**适用范围**：汽水音乐扫码登录、凭据存储、账号歌单与扩展功能中的汽水入口。
 
 ---
 

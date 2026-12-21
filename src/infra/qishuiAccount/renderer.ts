@@ -37,16 +37,6 @@ class QishuiAccountRenderer {
         return mod.completeQrLogin(authCode);
     }
 
-    public async sendSms(mobile: string): Promise<void> {
-        if (!mod) throw new Error('汽水音乐账号服务不可用');
-        await mod.sendSms(mobile);
-    }
-
-    public async loginSms(mobile: string, code: string): Promise<IQishuiAccountStatus> {
-        if (!mod) throw new Error('汽水音乐账号服务不可用');
-        return mod.loginSms(mobile, code);
-    }
-
     public async logout(): Promise<boolean> {
         if (!mod) return false;
         return mod.logout();

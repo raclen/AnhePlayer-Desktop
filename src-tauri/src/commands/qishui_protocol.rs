@@ -3,7 +3,7 @@
 //! 常量与字段形状照移动端 QishuiCarProtocol 移植；不包含网络 IO，
 //! 便于用非 UI 单元测试验证编码与解析。
 
-use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -100,7 +100,7 @@ pub fn form_encode(value: &str) -> String {
     out
 }
 
-/// HttpUrl 口径（空格为 `%20`），用于 passport 与 OAuth 地址。
+/// HttpUrl 口径（空格为 `%20`），用于已有 PC 会话与 OAuth 地址。
 pub fn build_query_url(host: &str, path: &str, params: &[(String, String)]) -> String {
     let query = params
         .iter()
@@ -125,52 +125,13 @@ pub fn car_url(host: &str, path: &str, params: &[(String, String)]) -> String {
     build_query_url(host, path, &all)
 }
 
-/// 官方 PC 登录 SDK 的表单编码：UTF-8 字节逐字节 XOR 5，转小写十六进制。
-pub fn xor5_hex(value: &str) -> String {
-    value
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{:02x}", byte ^ 5))
-        .collect()
-}
-
-/// 手机号归一化为官方 passport 的 `+86 空格 手机号` 形式。
-pub fn normalize_mobile(raw: &str) -> Option<String> {
-    let digits: String = raw.chars().filter(|ch| ch.is_ascii_digit()).collect();
-    let local = if digits.len() == 13 && digits.starts_with("86") {
-        digits[2..].to_string()
-    } else if digits.len() == 11 {
-        digits
-    } else {
-        return None;
-    };
-    let bytes = local.as_bytes();
-    if bytes.len() != 11 || bytes[0] != b'1' || !bytes.iter().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("+86 {local}"))
-}
-
-/// 登录表单体：保持字段顺序，返回编码串与用于 x-ss-stub 的原文一致。
+/// OAuth 凭据兑换表单体：保持字段顺序。
 pub fn form_body(values: &[(&str, String)]) -> String {
     values
         .iter()
         .map(|(name, value)| format!("{}={}", form_encode(name), form_encode(value)))
         .collect::<Vec<_>>()
         .join("&")
-}
-
-/// 生成 88 字节随机数的 base64url 无填充值再加 `==`，形态对齐官方 msToken。
-pub fn random_ms_token() -> String {
-    let mut bytes = [0u8; 88];
-    let _ = SystemRandom::new().fill(&mut bytes);
-    format!("{}==", URL_SAFE_NO_PAD.encode(bytes))
-}
-
-pub fn random_hex(bytes_len: usize) -> String {
-    let mut bytes = vec![0u8; bytes_len];
-    let _ = SystemRandom::new().fill(&mut bytes);
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 首位非 0 的纯数字编号。
@@ -443,7 +404,7 @@ pub struct CarCredential {
     pub user_id: String,
 }
 
-/// PC passport 凭据（手机号短信登录得到）。
+/// PC 会话凭据（历史版本遗留，保留以兼容已有会话）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PassportCredential {
     pub cookie: String,
@@ -598,111 +559,9 @@ pub fn car_cover(cover: Option<&Value>) -> Option<String> {
     }
 }
 
-/// 标准 MD5（用于 passport x-ss-stub），输出大写十六进制。
-pub fn md5_upper(value: &str) -> String {
-    md5_bytes(value.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect()
-}
-
-fn md5_bytes(input: &[u8]) -> [u8; 16] {
-    const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
-        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
-        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-    ];
-    const K: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
-        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
-        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
-        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
-        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
-        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
-        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
-        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
-        0xeb86d391,
-    ];
-    let bit_len = (input.len() as u64).wrapping_mul(8);
-    let mut data = input.to_vec();
-    data.push(0x80);
-    while data.len() % 64 != 56 {
-        data.push(0);
-    }
-    data.extend_from_slice(&bit_len.to_le_bytes());
-    let (mut a0, mut b0, mut c0, mut d0) =
-        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
-    for chunk in data.chunks(64) {
-        let mut m = [0u32; 16];
-        for (index, word) in chunk.chunks(4).enumerate() {
-            m[index] = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-        for i in 0..64 {
-            let (f, g) = match i / 16 {
-                0 => ((b & c) | (!b & d), i),
-                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                2 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | !d), (7 * i) % 16),
-            };
-            let temp = d;
-            d = c;
-            c = b;
-            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
-            b = b.wrapping_add(sum.rotate_left(S[i]));
-            a = temp;
-        }
-        a0 = a0.wrapping_add(a);
-        b0 = b0.wrapping_add(b);
-        c0 = c0.wrapping_add(c);
-        d0 = d0.wrapping_add(d);
-    }
-    let mut out = [0u8; 16];
-    out[0..4].copy_from_slice(&a0.to_le_bytes());
-    out[4..8].copy_from_slice(&b0.to_le_bytes());
-    out[8..12].copy_from_slice(&c0.to_le_bytes());
-    out[12..16].copy_from_slice(&d0.to_le_bytes());
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn app_identity_matches_md5_constant() {
-        assert_eq!(
-            md5_upper("com.luna.music.car").to_ascii_lowercase(),
-            APP_IDENTITY
-        );
-    }
-
-    #[test]
-    fn md5_matches_reference_vectors() {
-        assert_eq!(md5_upper(""), "D41D8CD98F00B204E9800998ECF8427E");
-        assert_eq!(md5_upper("abc"), "900150983CD24FB0D6963F7D28E17F72");
-    }
-
-    #[test]
-    fn encodes_sms_field_xor5() {
-        assert_eq!(xor5_hex("24"), "3731");
-        assert_eq!(xor5_hex("86 138"), "3d332534363d");
-    }
-
-    #[test]
-    fn normalizes_mobile_for_passport_sms() {
-        assert_eq!(
-            normalize_mobile("138 0013 8000").as_deref(),
-            Some("+86 13800138000")
-        );
-        assert_eq!(
-            normalize_mobile("86 13800138000").as_deref(),
-            Some("+86 13800138000")
-        );
-        assert_eq!(normalize_mobile("12345"), None);
-        assert_eq!(normalize_mobile("861380013800"), None);
-    }
 
     #[test]
     fn guard_creation_and_headers_are_well_formed() {

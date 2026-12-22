@@ -10,9 +10,11 @@ import { SongTable } from '@renderer/mainWindow/components/business/SongTable';
 import { SongToolbar } from '@renderer/mainWindow/components/ui/SongToolbar';
 import { StatusPlaceholder } from '@renderer/mainWindow/components/ui/StatusPlaceholder';
 import { MediaGrid } from '@renderer/mainWindow/components/ui/MediaGrid';
+import { ListFooter } from '@renderer/mainWindow/components/ui/ListFooter';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import subsonic, {
+    SUBSONIC_ALBUMS_PAGE_SIZE,
     type SubsonicAccount,
     type SubsonicAccountInput,
     type SubsonicAuthMode,
@@ -43,7 +45,11 @@ export default function SubsonicPage() {
     const [editing, setEditing] = useState<SubsonicAccount | null>(null);
     const [showForm, setShowForm] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [albumsEnd, setAlbumsEnd] = useState(true);
+    const [loadMoreStatus, setLoadMoreStatus] = useState<RequestStatus>(RequestStatus.Idle);
     const libraryRequestRef = useRef(0);
+    const albumsOffsetRef = useRef(0);
+    const loadingMoreRef = useRef(false);
     const account = accounts.find((item) => item.id === accountId) ?? null;
 
     const loadAccounts = useCallback(
@@ -72,7 +78,10 @@ export default function SubsonicPage() {
     const loadLibrary = useCallback(async () => {
         const requestId = ++libraryRequestRef.current;
         const isCurrentRequest = () => requestId === libraryRequestRef.current;
+        setLoadMoreStatus(RequestStatus.Idle);
         if (!accountId) {
+            albumsOffsetRef.current = 0;
+            setAlbumsEnd(true);
             setItems([]);
             setSongs([]);
             setStatus(RequestStatus.Idle);
@@ -135,7 +144,8 @@ export default function SubsonicPage() {
                 setSongs(nextSongs);
                 setItems([]);
             } else {
-                const result = await subsonic.list(accountId, tab);
+                const albums = tab === 'albums';
+                const result = await subsonic.list(accountId, tab, 0);
                 const nextItems = await Promise.all(
                     result.map(async (item) => ({
                         ...item,
@@ -143,18 +153,56 @@ export default function SubsonicPage() {
                     })),
                 );
                 if (!isCurrentRequest()) return;
+                albumsOffsetRef.current = result.length;
+                setAlbumsEnd(!albums || result.length < SUBSONIC_ALBUMS_PAGE_SIZE);
                 setItems(nextItems);
                 setSongs([]);
             }
             if (isCurrentRequest()) setStatus(RequestStatus.Done);
         } catch (error) {
             if (!isCurrentRequest()) return;
+            albumsOffsetRef.current = 0;
+            setAlbumsEnd(true);
             setItems([]);
             setSongs([]);
             setStatus(RequestStatus.Error);
             showToast(messageOf(error, t('subsonic.load_failed')), { type: 'warn' });
         }
     }, [accountId, detail, query, tab, t]);
+
+    const loadMoreAlbums = useCallback(
+        async (manual = false) => {
+            if (!accountId || detail || query.trim() || tab !== 'albums' || albumsEnd) return;
+            if (status === RequestStatus.Pending) return;
+            // 滚动触发的自动加载在失败后暂停，等用户点击底部重试再继续，避免死循环重试
+            if (!manual && loadMoreStatus === RequestStatus.Error) return;
+            if (loadingMoreRef.current) return;
+            loadingMoreRef.current = true;
+            const requestId = libraryRequestRef.current;
+            setLoadMoreStatus(RequestStatus.Pending);
+            try {
+                const result = await subsonic.list(accountId, 'albums', albumsOffsetRef.current);
+                const nextItems = await Promise.all(
+                    result.map(async (item) => ({
+                        ...item,
+                        artwork: await resolveSubsonicArtwork(item.artwork),
+                    })),
+                );
+                if (requestId !== libraryRequestRef.current) return;
+                albumsOffsetRef.current += result.length;
+                setAlbumsEnd(result.length < SUBSONIC_ALBUMS_PAGE_SIZE);
+                setItems((current) => [...current, ...nextItems]);
+                setLoadMoreStatus(RequestStatus.Idle);
+            } catch (error) {
+                if (requestId !== libraryRequestRef.current) return;
+                setLoadMoreStatus(RequestStatus.Error);
+                showToast(messageOf(error, t('subsonic.load_failed')), { type: 'warn' });
+            } finally {
+                loadingMoreRef.current = false;
+            }
+        },
+        [accountId, detail, query, tab, albumsEnd, loadMoreStatus, status, t],
+    );
 
     useEffect(() => {
         return () => {
@@ -428,29 +476,43 @@ export default function SubsonicPage() {
                                 />
                             )
                         ) : items.length > 0 ? (
-                            <MediaGrid
-                                data={
-                                    items.map((item) => ({
-                                        ...item,
-                                        title: item.title || item.name || '',
-                                    })) as IAlbum.IAlbumItem[]
-                                }
-                                requestStatus={status}
-                                onRetry={() => void loadLibrary()}
-                                onItemClick={(item) =>
-                                    handleOpenDetail(
-                                        tab as DetailKind,
-                                        item as unknown as SubsonicItem,
-                                    )
-                                }
-                                getSubtitle={(item) =>
-                                    item.artist ||
-                                    (item.worksNum != null
-                                        ? t('media.works_count', { count: item.worksNum })
-                                        : undefined)
-                                }
-                                emptyTitle={t('subsonic.empty_results')}
-                            />
+                            <>
+                                <MediaGrid
+                                    data={
+                                        items.map((item) => ({
+                                            ...item,
+                                            title: item.title || item.name || '',
+                                        })) as IAlbum.IAlbumItem[]
+                                    }
+                                    requestStatus={status}
+                                    onRetry={() => void loadLibrary()}
+                                    enableLoadMore={
+                                        tab === 'albums' &&
+                                        !query.trim() &&
+                                        !albumsEnd &&
+                                        items.length > 0
+                                    }
+                                    loadMoreStatus={loadMoreStatus}
+                                    onLoadMore={() => void loadMoreAlbums()}
+                                    onLoadMoreRetry={() => void loadMoreAlbums(true)}
+                                    onItemClick={(item) =>
+                                        handleOpenDetail(
+                                            tab as DetailKind,
+                                            item as unknown as SubsonicItem,
+                                        )
+                                    }
+                                    getSubtitle={(item) =>
+                                        item.artist ||
+                                        (item.worksNum != null
+                                            ? t('media.works_count', { count: item.worksNum })
+                                            : undefined)
+                                    }
+                                    emptyTitle={t('subsonic.empty_results')}
+                                />
+                                {tab === 'albums' && !query.trim() && albumsEnd && (
+                                    <ListFooter status={RequestStatus.Done} />
+                                )}
+                            </>
                         ) : status === RequestStatus.Pending ? (
                             <StatusPlaceholder status={RequestStatus.Pending} />
                         ) : status === RequestStatus.Error ? (

@@ -20,6 +20,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+/// 专辑列表分页大小：列表页每页只拉取一屏封面，避免一次性并发请求数百张封面。
+const ALBUM_PAGE_SIZE: u32 = 50;
 const DEFAULT_API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "AnhePlayer";
 
@@ -383,17 +385,38 @@ fn endpoint_url(
     Ok(url)
 }
 
+struct ClientCache {
+    settings: network::ProxySettings,
+    client: reqwest::Client,
+}
+
+static HTTP_CLIENTS: Mutex<Option<ClientCache>> = Mutex::new(None);
+
+/// 复用连接池与 TLS 会话；网络代理配置变化时重建客户端。
 fn http_client() -> Result<reqwest::Client, String> {
     let settings = network::read_settings();
-    network::apply(
-        reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none()),
-        &settings,
-    )
-    .build()
-    .map_err(|_| "无法初始化音乐服务器网络服务".into())
+    let mut cache = HTTP_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache
+        .as_ref()
+        .map_or(true, |entry| entry.settings != settings)
+    {
+        let client = network::apply(
+            reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none()),
+            &settings,
+        )
+        .build()
+        .map_err(|_| "无法初始化音乐服务器网络服务".to_string())?;
+        *cache = Some(ClientCache { settings, client });
+    }
+    cache
+        .as_ref()
+        .map(|entry| entry.client.clone())
+        .ok_or_else(|| "无法初始化音乐服务器网络服务".to_string())
 }
 
 async fn request_bytes(url: reqwest::Url, max_bytes: usize) -> Result<(u16, Vec<u8>), String> {
@@ -731,6 +754,7 @@ pub async fn subsonic_list(
     window: WebviewWindow,
     account_id: String,
     kind: String,
+    offset: Option<u32>,
 ) -> Result<Vec<Value>, String> {
     ensure_main(&window)?;
     let account = find_account(&account_id)?;
@@ -741,8 +765,8 @@ pub async fn subsonic_list(
                 "getAlbumList2",
                 &[
                     ("type", "alphabeticalByName".into()),
-                    ("size", "200".into()),
-                    ("offset", "0".into()),
+                    ("size", ALBUM_PAGE_SIZE.to_string()),
+                    ("offset", offset.unwrap_or(0).to_string()),
                 ],
             )
             .await?;
@@ -858,7 +882,7 @@ pub async fn subsonic_search(
                 .collect())
         }
         "playlists" | "favorites" => {
-            let values = subsonic_list(window, account_id, kind.clone()).await?;
+            let values = subsonic_list(window, account_id, kind.clone(), None).await?;
             let needle = query.to_lowercase();
             Ok(values
                 .into_iter()
@@ -961,12 +985,13 @@ pub async fn subsonic_stream_url(
     .map(|url| url.to_string())
 }
 
+/// 封面以原始字节返回，避免 `Vec<u8>` 被序列化成 JSON 数字数组撑爆 IPC 与渲染内存。
 #[tauri::command]
 pub async fn subsonic_cover(
     window: WebviewWindow,
     account_id: String,
     cover_id: String,
-) -> Result<Vec<u8>, String> {
+) -> Result<tauri::ipc::Response, String> {
     ensure_main(&window)?;
     let account = find_account(&account_id)?;
     if cover_id.is_empty()
@@ -989,7 +1014,7 @@ pub async fn subsonic_cover(
     if !is_image {
         return Err("音乐服务器没有返回有效封面".into());
     }
-    Ok(bytes)
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

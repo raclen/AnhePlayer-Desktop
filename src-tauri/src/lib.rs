@@ -17,6 +17,7 @@ use commands::{
     lyric_window::{self, sync_lyric_window, LyricWindowState},
     netease::*,
     qq::*,
+    subsonic::*,
     system_util::*,
     updater::*,
     webdav::*,
@@ -318,6 +319,18 @@ pub fn run() {
             commands::qishui::qishui_logout,
             commands::qishui::qishui_playlists,
             commands::qishui::qishui_playlist_tracks,
+            // Subsonic / OpenSubsonic（加密账号、目录与远程收藏）
+            subsonic_accounts,
+            subsonic_test,
+            subsonic_save,
+            subsonic_delete,
+            subsonic_list,
+            subsonic_search,
+            subsonic_detail,
+            subsonic_stream_url,
+            subsonic_lyrics,
+            subsonic_cover,
+            subsonic_star,
         ])
         .setup(|app| {
             app.manage(wma::WmaState::new(app.path().app_cache_dir()?.join("wma")));

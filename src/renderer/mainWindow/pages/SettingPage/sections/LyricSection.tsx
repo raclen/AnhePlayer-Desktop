@@ -6,6 +6,7 @@ import { SettingRow } from '../components/SettingRow';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { Select, type SelectOption } from '@renderer/mainWindow/components/ui/Select';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
+import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import appConfig from '@infra/appConfig/renderer';
 
 const COLOR_SWATCHES = [
@@ -24,8 +25,8 @@ const FONT_SIZE_MAX = 80;
 /**
  * 歌词设置
  *
- * 配置项：enableDesktopLyric、alwaysOnTop、lockLyric、
- *         fontData、fontColor、strokeColor、fontSize
+ * 配置项：enableDesktopLyric、alwaysOnTop、lockLyric、autoMatch、
+ *         translationSupplement、fontData、fontColor、strokeColor、fontSize
  */
 export function LyricSection() {
     const { t } = useTranslation();
@@ -33,6 +34,9 @@ export function LyricSection() {
     const [enableDesktopLyric, setEnableDesktopLyric] = useConfigValue('lyric.enableDesktopLyric');
     const [enableEffects, setEnableEffects] = useConfigValue('lyric.enableEffects');
     const [autoMatch, setAutoMatch] = useConfigValue('lyric.autoMatch');
+    const [translationSupplement, setTranslationSupplement] = useConfigValue(
+        'lyric.translationSupplement',
+    );
     const [alwaysOnTop, setAlwaysOnTop] = useConfigValue('lyric.alwaysOnTop');
     const [lockLyric, setLockLyric] = useConfigValue('lyric.lockLyric');
     const [fontData, setFontData] = useConfigValue('lyric.fontData');
@@ -168,6 +172,20 @@ export function LyricSection() {
                 label={t('settings.lyric.auto_match_label')}
                 description={t('settings.lyric.auto_match_desc')}
                 control={<Toggle checked={autoMatch ?? true} onChange={setAutoMatch} />}
+            />
+            <SettingRow
+                label={t('settings.lyric.translation_supplement_label')}
+                description={t('settings.lyric.translation_supplement_desc')}
+                control={
+                    <Toggle
+                        checked={translationSupplement === true}
+                        onChange={(checked) => {
+                            setTranslationSupplement(checked);
+                            // 开启时立即补全当前歌曲；关闭时刷新歌词移除在线补全的译文
+                            void trackPlayer.refreshLyric();
+                        }}
+                    />
+                }
             />
             <SettingRow
                 label={t('settings.lyric.always_on_top_label')}

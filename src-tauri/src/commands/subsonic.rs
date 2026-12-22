@@ -1,0 +1,1106 @@
+//! Subsonic/OpenSubsonic 音乐服务器：加密账号、曲库读取与按需播放取流。
+//!
+//! 账号 IPC 只供主窗口调用；凭据保存在本机加密文件，播放 URL 仅在需要时生成，
+//! 不进入曲目元数据、配置同步或诊断日志。
+
+use futures_util::StreamExt;
+use md5::{Digest, Md5};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::WebviewWindow;
+
+use super::{fs_util::write_atomic, network};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_API_VERSION: &str = "1.16.1";
+const CLIENT_NAME: &str = "AnhePlayer";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AuthMode {
+    Token,
+    ApiKey,
+}
+
+impl Default for AuthMode {
+    fn default() -> Self {
+        Self::Token
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AccountInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub base_url: String,
+    pub username: String,
+    pub secret: String,
+    pub auth_mode: AuthMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub server_type: String,
+    pub server_version: String,
+    pub api_version: String,
+    pub open_subsonic: bool,
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummary {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub username: String,
+    pub auth_mode: AuthMode,
+    pub server_type: String,
+    pub server_version: String,
+    pub api_version: String,
+    pub open_subsonic: bool,
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAccount {
+    summary: AccountSummary,
+    secret: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredAccounts {
+    version: u32,
+    accounts: Vec<StoredAccount>,
+}
+
+#[derive(Debug, Clone)]
+struct ServerAccount {
+    summary: AccountSummary,
+    secret: String,
+}
+
+static STORAGE: Mutex<()> = Mutex::new(());
+
+fn storage_path() -> PathBuf {
+    let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    path.push("AnhePlayer");
+    let _ = fs::create_dir_all(&path);
+    path.push("subsonic_servers.json");
+    path
+}
+
+#[cfg(not(target_os = "windows"))]
+fn key_path() -> PathBuf {
+    let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    path.push("AnhePlayer");
+    let _ = fs::create_dir_all(&path);
+    path.push("subsonic_servers.key");
+    path
+}
+
+#[cfg(target_os = "windows")]
+fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: 入参在调用期间有效；DPAPI 返回的缓冲区随后由 LocalFree 释放。
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 || output.pbData.is_null() {
+        return Err("无法安全保存音乐服务器账号".into());
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    unsafe { LocalFree(output.pbData as *mut core::ffi::c_void) };
+    Ok(bytes)
+}
+
+#[cfg(target_os = "windows")]
+fn unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: cipher.len() as u32,
+        pbData: cipher.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: 密文缓冲区在调用期间有效；DPAPI 返回的缓冲区随后由 LocalFree 释放。
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 || output.pbData.is_null() {
+        return Err("音乐服务器账号凭据无效".into());
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    unsafe { LocalFree(output.pbData as *mut core::ffi::c_void) };
+    Ok(bytes)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn local_key() -> Result<Vec<u8>, String> {
+    use ring::rand::SystemRandom;
+    let path = key_path();
+    if let Ok(key) = fs::read(&path) {
+        if key.len() == 32 {
+            return Ok(key);
+        }
+    }
+    let mut key = vec![0u8; 32];
+    SystemRandom::new()
+        .fill(&mut key)
+        .map_err(|_| "无法安全保存音乐服务器账号".to_string())?;
+    fs::write(&path, &key).map_err(|_| "无法安全保存音乐服务器账号".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(key)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+    let key = local_key()?;
+    let key = UnboundKey::new(&AES_256_GCM, &key).map_err(|_| "无法安全保存音乐服务器账号")?;
+    let sealing = LessSafeKey::new(key);
+    let mut nonce_bytes = [0u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .map_err(|_| "无法安全保存音乐服务器账号")?;
+    let mut bytes = plain.to_vec();
+    sealing
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::empty(),
+            &mut bytes,
+        )
+        .map_err(|_| "无法安全保存音乐服务器账号")?;
+    let mut result = nonce_bytes.to_vec();
+    result.extend(bytes);
+    Ok(result)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+    if cipher.len() < 28 {
+        return Err("音乐服务器账号凭据无效".into());
+    }
+    let key = local_key()?;
+    let key = UnboundKey::new(&AES_256_GCM, &key).map_err(|_| "音乐服务器账号凭据无效")?;
+    let opening = LessSafeKey::new(key);
+    let nonce: [u8; 12] = cipher[..12]
+        .try_into()
+        .map_err(|_| "音乐服务器账号凭据无效")?;
+    let mut bytes = cipher[12..].to_vec();
+    let plain = opening
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::empty(),
+            &mut bytes,
+        )
+        .map_err(|_| "音乐服务器账号凭据无效")?;
+    Ok(plain.to_vec())
+}
+
+fn read_accounts() -> Result<Vec<ServerAccount>, String> {
+    let _guard = STORAGE.lock().map_err(|_| "账号存储暂不可用")?;
+    let raw = match fs::read(storage_path()) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("无法读取音乐服务器账号".into()),
+    };
+    let plain = unprotect(&raw)?;
+    let stored: StoredAccounts =
+        serde_json::from_slice(&plain).map_err(|_| "音乐服务器账号数据无效")?;
+    Ok(stored
+        .accounts
+        .into_iter()
+        .map(|item| ServerAccount {
+            summary: item.summary,
+            secret: item.secret,
+        })
+        .collect())
+}
+
+fn write_accounts(accounts: &[ServerAccount]) -> Result<(), String> {
+    let _guard = STORAGE.lock().map_err(|_| "账号存储暂不可用")?;
+    let stored = StoredAccounts {
+        version: 1,
+        accounts: accounts
+            .iter()
+            .map(|account| StoredAccount {
+                summary: account.summary.clone(),
+                secret: account.secret.clone(),
+            })
+            .collect(),
+    };
+    let plain = serde_json::to_vec(&stored).map_err(|_| "无法保存音乐服务器账号")?;
+    let cipher = protect(&plain)?;
+    let path = storage_path();
+    let path = path.to_string_lossy();
+    write_atomic(path.as_ref(), &cipher).map_err(|_| "无法保存音乐服务器账号".into())
+}
+
+fn find_account(id: &str) -> Result<ServerAccount, String> {
+    read_accounts()?
+        .into_iter()
+        .find(|account| account.summary.id == id)
+        .ok_or_else(|| "找不到此音乐服务器账号".into())
+}
+
+fn random_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "无法创建音乐服务器账号标识".to_string())?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn normalize_rest_base_url(input: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(input.trim()).map_err(|_| "服务器地址无效".to_string())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("服务器地址必须是有效的 HTTP 或 HTTPS 地址".into());
+    }
+    let path = url.path().trim_end_matches('/');
+    let rest_path = if path.is_empty() {
+        "/rest".to_string()
+    } else if path
+        .rsplit('/')
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case("rest"))
+    {
+        path.to_string()
+    } else {
+        format!("{path}/rest")
+    };
+    url.set_path(&rest_path);
+    Ok(url)
+}
+
+fn auth_query(account: &ServerAccount) -> Result<Vec<(String, String)>, String> {
+    match account.summary.auth_mode {
+        AuthMode::ApiKey => Ok(vec![("apiKey".into(), account.secret.clone())]),
+        AuthMode::Token => {
+            let mut salt = [0u8; 12];
+            SystemRandom::new()
+                .fill(&mut salt)
+                .map_err(|_| "无法生成音乐服务器认证参数".to_string())?;
+            let salt = salt
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let mut digest = Md5::new();
+            digest.update(account.secret.as_bytes());
+            digest.update(salt.as_bytes());
+            Ok(vec![
+                ("u".into(), account.summary.username.clone()),
+                ("s".into(), salt),
+                ("t".into(), format!("{:x}", digest.finalize())),
+            ])
+        }
+    }
+}
+
+fn endpoint_url(
+    account: &ServerAccount,
+    method: &str,
+    params: &[(&str, String)],
+    json_format: bool,
+) -> Result<reqwest::Url, String> {
+    if !method.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err("音乐服务器操作无效".into());
+    }
+    let mut url = normalize_rest_base_url(&account.summary.base_url)?;
+    let path = format!("{}/{}.view", url.path().trim_end_matches('/'), method);
+    url.set_path(&path);
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("v", &account.summary.api_version);
+        query.append_pair("c", CLIENT_NAME);
+        if json_format {
+            query.append_pair("f", "json");
+        }
+        for (key, value) in auth_query(account)? {
+            query.append_pair(&key, &value);
+        }
+        for (key, value) in params {
+            query.append_pair(key, value);
+        }
+    }
+    Ok(url)
+}
+
+fn http_client() -> Result<reqwest::Client, String> {
+    let settings = network::read_settings();
+    network::apply(
+        reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none()),
+        &settings,
+    )
+    .build()
+    .map_err(|_| "无法初始化音乐服务器网络服务".into())
+}
+
+async fn request_bytes(url: reqwest::Url, max_bytes: usize) -> Result<(u16, Vec<u8>), String> {
+    let response = http_client()?
+        .get(url)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, audio/*, image/*, */*;q=0.8",
+        )
+        .header(reqwest::header::USER_AGENT, "AnhePlayer")
+        .send()
+        .await
+        .map_err(|_| "无法连接音乐服务器".to_string())?;
+    let status = response.status().as_u16();
+    if response
+        .content_length()
+        .is_some_and(|size| size > max_bytes as u64)
+    {
+        return Err("音乐服务器响应超出容量限制".into());
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "无法读取音乐服务器响应".to_string())?;
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("音乐服务器响应超出容量限制".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((status, bytes))
+}
+
+async fn json_request(
+    account: &ServerAccount,
+    method: &str,
+    params: &[(&str, String)],
+) -> Result<Value, String> {
+    let url = endpoint_url(account, method, params, true)?;
+    let (status, bytes) = request_bytes(url, MAX_JSON_BYTES).await?;
+    let root: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        if (200..300).contains(&status) {
+            "音乐服务器返回的数据无法识别"
+        } else {
+            "音乐服务器请求失败"
+        }
+    })?;
+    let response = root.get("subsonic-response").unwrap_or(&root);
+    if response.get("status").and_then(Value::as_str) != Some("ok") {
+        return Err("音乐服务器拒绝了请求，请检查账号权限".into());
+    }
+    Ok(response.clone())
+}
+
+fn as_objects(value: Option<&Value>) -> Vec<&Map<String, Value>> {
+    match value {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_object).collect(),
+        Some(Value::Object(item)) => vec![item],
+        _ => Vec::new(),
+    }
+}
+
+fn text<'a>(item: &'a Map<String, Value>, key: &str) -> &'a str {
+    item.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn number(item: &Map<String, Value>, key: &str) -> Option<u64> {
+    item.get(key).and_then(Value::as_u64)
+}
+
+fn opaque_cover(account_id: &str, cover_id: &str) -> Option<String> {
+    if cover_id.is_empty()
+        || !cover_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(format!("subsonic-cover:{account_id}:{cover_id}"))
+}
+
+fn song_dto(
+    account: &ServerAccount,
+    song: &Map<String, Value>,
+    parent: Option<&Map<String, Value>>,
+    starred: bool,
+) -> Value {
+    let id = text(song, "id");
+    let parent = parent.unwrap_or(song);
+    let artist = text(song, "displayArtist");
+    let artist = if artist.is_empty() {
+        text(song, "artist")
+    } else {
+        artist
+    };
+    let album = text(song, "album");
+    let album = if album.is_empty() {
+        text(parent, "name")
+    } else {
+        album
+    };
+    let cover_id = {
+        let value = text(song, "coverArt");
+        if value.is_empty() {
+            text(parent, "coverArt")
+        } else {
+            value
+        }
+    };
+    json!({
+        "id": id,
+        "platform": format!("subsonic:{}", account.summary.id),
+        "title": if text(song, "title").is_empty() { "未知歌曲" } else { text(song, "title") },
+        "artist": artist,
+        "album": album,
+        "duration": number(song, "duration").unwrap_or(0),
+        "artwork": opaque_cover(&account.summary.id, cover_id),
+        "coverArtId": cover_id,
+        "starred": starred || song.get("starred").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn album_dto(account: &ServerAccount, item: &Map<String, Value>) -> Value {
+    let id = text(item, "id");
+    json!({
+        "id": id,
+        "platform": format!("subsonic:{}", account.summary.id),
+        "title": if text(item, "name").is_empty() { text(item, "title") } else { text(item, "name") },
+        "artist": text(item, "artist"),
+        "artwork": opaque_cover(&account.summary.id, text(item, "coverArt")),
+        "worksNum": number(item, "songCount").unwrap_or(0),
+        "description": "",
+        "year": number(item, "year"),
+    })
+}
+
+fn artist_dto(account: &ServerAccount, item: &Map<String, Value>) -> Value {
+    json!({
+        "id": text(item, "id"),
+        "platform": format!("subsonic:{}", account.summary.id),
+        "title": text(item, "name"),
+        "name": text(item, "name"),
+        "artist": text(item, "name"),
+        "artwork": opaque_cover(&account.summary.id, text(item, "coverArt")),
+        "worksNum": number(item, "albumCount").unwrap_or(0),
+        "description": "",
+    })
+}
+
+fn playlist_dto(account: &ServerAccount, item: &Map<String, Value>) -> Value {
+    json!({
+        "id": text(item, "id"),
+        "platform": format!("subsonic:{}", account.summary.id),
+        "title": if text(item, "name").is_empty() { text(item, "title") } else { text(item, "name") },
+        "artist": text(item, "owner"),
+        "artwork": opaque_cover(&account.summary.id, text(item, "coverArt")),
+        "worksNum": number(item, "songCount").unwrap_or(0),
+        "description": "",
+    })
+}
+
+fn json_objects<'a>(
+    envelope: &'a Value,
+    container_key: &str,
+    item_key: &str,
+) -> Vec<&'a Map<String, Value>> {
+    envelope
+        .get(container_key)
+        .map(|container| as_objects(container.get(item_key)))
+        .unwrap_or_default()
+}
+
+async fn ping(account: &ServerAccount) -> Result<ServerInfo, String> {
+    let response = json_request(account, "ping", &[]).await?;
+    let mut info = ServerInfo {
+        server_type: response
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        server_version: response
+            .get("serverVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        api_version: response
+            .get("version")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_API_VERSION)
+            .to_string(),
+        open_subsonic: response
+            .get("openSubsonic")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        extensions: Vec::new(),
+    };
+    if info.open_subsonic {
+        let extension_account = account.clone();
+        if let Ok(extension_response) =
+            json_request(&extension_account, "getOpenSubsonicExtensions", &[]).await
+        {
+            info.extensions = as_objects(extension_response.get("openSubsonicExtensions"))
+                .into_iter()
+                .filter_map(|item| {
+                    let name = text(item, "name");
+                    (!name.is_empty()).then(|| name.to_string())
+                })
+                .collect();
+        }
+    }
+    Ok(info)
+}
+
+fn account_from_input(
+    input: &AccountInput,
+    existing: Option<&ServerAccount>,
+) -> Result<ServerAccount, String> {
+    let name = input.name.trim();
+    let base_url = input.base_url.trim().trim_end_matches('/');
+    if name.is_empty() || base_url.is_empty() {
+        return Err("请填写服务器名称和地址".into());
+    }
+    normalize_rest_base_url(base_url)?;
+    let username = input.username.trim();
+    if input.auth_mode == AuthMode::Token && username.is_empty() {
+        return Err("请填写用户名".into());
+    }
+    let secret = if input.secret.trim().is_empty() {
+        existing
+            .map(|account| account.secret.clone())
+            .unwrap_or_default()
+    } else {
+        input.secret.clone()
+    };
+    if secret.is_empty() {
+        return Err("请填写密码或 API key".into());
+    }
+    let id = input
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .or_else(|| existing.map(|account| account.summary.id.clone()))
+        .map(Ok)
+        .unwrap_or_else(random_id)?;
+    Ok(ServerAccount {
+        summary: AccountSummary {
+            id,
+            name: name.to_string(),
+            base_url: base_url.to_string(),
+            username: username.to_string(),
+            auth_mode: input.auth_mode.clone(),
+            server_type: String::new(),
+            server_version: String::new(),
+            api_version: DEFAULT_API_VERSION.to_string(),
+            open_subsonic: false,
+            extensions: Vec::new(),
+        },
+        secret,
+    })
+}
+
+fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("音乐服务器命令仅供主窗口使用".into())
+    }
+}
+
+#[tauri::command]
+pub fn subsonic_accounts(window: WebviewWindow) -> Result<Vec<AccountSummary>, String> {
+    ensure_main(&window)?;
+    Ok(read_accounts()?
+        .into_iter()
+        .map(|account| account.summary)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn subsonic_test(
+    window: WebviewWindow,
+    account: AccountInput,
+) -> Result<ServerInfo, String> {
+    ensure_main(&window)?;
+    let existing = account.id.as_deref().and_then(|id| {
+        read_accounts()
+            .ok()?
+            .into_iter()
+            .find(|item| item.summary.id == id)
+    });
+    let account = account_from_input(&account, existing.as_ref())?;
+    ping(&account).await
+}
+
+#[tauri::command]
+pub async fn subsonic_save(
+    window: WebviewWindow,
+    account: AccountInput,
+) -> Result<AccountSummary, String> {
+    ensure_main(&window)?;
+    let mut accounts = read_accounts()?;
+    let existing = account
+        .id
+        .as_deref()
+        .and_then(|id| accounts.iter().find(|item| item.summary.id == id));
+    let mut account = account_from_input(&account, existing)?;
+    let info = ping(&account).await?;
+    account.summary.server_type = info.server_type;
+    account.summary.server_version = info.server_version;
+    account.summary.api_version = info.api_version;
+    account.summary.open_subsonic = info.open_subsonic;
+    account.summary.extensions = info.extensions;
+    if let Some(index) = accounts
+        .iter()
+        .position(|item| item.summary.id == account.summary.id)
+    {
+        accounts[index] = account.clone();
+    } else {
+        accounts.push(account.clone());
+    }
+    write_accounts(&accounts)?;
+    Ok(account.summary)
+}
+
+#[tauri::command]
+pub fn subsonic_delete(window: WebviewWindow, id: String) -> Result<(), String> {
+    ensure_main(&window)?;
+    let mut accounts = read_accounts()?;
+    accounts.retain(|account| account.summary.id != id);
+    write_accounts(&accounts)
+}
+
+#[tauri::command]
+pub async fn subsonic_list(
+    window: WebviewWindow,
+    account_id: String,
+    kind: String,
+) -> Result<Vec<Value>, String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    let response = match kind.as_str() {
+        "albums" => {
+            let result = json_request(
+                &account,
+                "getAlbumList2",
+                &[
+                    ("type", "alphabeticalByName".into()),
+                    ("size", "200".into()),
+                    ("offset", "0".into()),
+                ],
+            )
+            .await?;
+            return Ok(json_objects(&result, "albumList2", "album")
+                .into_iter()
+                .map(|item| album_dto(&account, item))
+                .collect());
+        }
+        "artists" => {
+            let result = json_request(&account, "getArtists", &[]).await?;
+            let Some(container) = result.get("artists") else {
+                return Ok(Vec::new());
+            };
+            let mut artists = as_objects(container.get("artist"));
+            for index in as_objects(container.get("index")) {
+                artists.extend(as_objects(index.get("artist")));
+            }
+            let mut seen = std::collections::HashSet::new();
+            return Ok(artists
+                .into_iter()
+                .filter(|item| seen.insert(text(item, "id").to_string()))
+                .map(|item| artist_dto(&account, item))
+                .collect());
+        }
+        "playlists" => json_request(&account, "getPlaylists", &[]).await?,
+        "favorites" => {
+            let result = match json_request(&account, "getStarred2", &[]).await {
+                Ok(result) => result,
+                Err(_) => json_request(&account, "getStarred", &[]).await?,
+            };
+            let mut songs = json_objects(&result, "starred2", "song");
+            songs.extend(json_objects(&result, "starred", "song"));
+            return Ok(songs
+                .into_iter()
+                .map(|item| song_dto(&account, item, None, true))
+                .collect());
+        }
+        _ => return Err("不支持的音乐服务器曲库类型".into()),
+    };
+    Ok(json_objects(&response, "playlists", "playlist")
+        .into_iter()
+        .map(|item| playlist_dto(&account, item))
+        .collect())
+}
+
+async fn search3(account: &ServerAccount, query: &str) -> Result<Value, String> {
+    json_request(
+        account,
+        "search3",
+        &[
+            ("query", query.into()),
+            ("songCount", "100".into()),
+            ("songOffset", "0".into()),
+            ("albumCount", "100".into()),
+            ("albumOffset", "0".into()),
+            ("artistCount", "100".into()),
+            ("artistOffset", "0".into()),
+        ],
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn subsonic_search(
+    window: WebviewWindow,
+    account_id: String,
+    query: String,
+    kind: String,
+) -> Result<Vec<Value>, String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    let query = query.trim();
+    match kind.as_str() {
+        "songs" | "albums" | "artists" => {
+            if query.is_empty() {
+                return Ok(Vec::new());
+            }
+            let result = match search3(&account, query).await {
+                Ok(result) => result,
+                Err(_) => {
+                    json_request(
+                        &account,
+                        "search2",
+                        &[
+                            ("query", query.into()),
+                            ("songCount", "100".into()),
+                            ("songOffset", "0".into()),
+                            ("albumCount", "100".into()),
+                            ("albumOffset", "0".into()),
+                            ("artistCount", "100".into()),
+                            ("artistOffset", "0".into()),
+                        ],
+                    )
+                    .await?
+                }
+            };
+            let (container, key) = match kind.as_str() {
+                "songs" => ("searchResult3", "song"),
+                "albums" => ("searchResult3", "album"),
+                _ => ("searchResult3", "artist"),
+            };
+            let mut objects = json_objects(&result, container, key);
+            if objects.is_empty() && container == "searchResult3" {
+                objects = json_objects(&result, "searchResult2", key);
+            }
+            Ok(objects
+                .into_iter()
+                .map(|item| match kind.as_str() {
+                    "songs" => song_dto(&account, item, None, false),
+                    "albums" => album_dto(&account, item),
+                    _ => artist_dto(&account, item),
+                })
+                .collect())
+        }
+        "playlists" | "favorites" => {
+            let values = subsonic_list(window, account_id, kind.clone()).await?;
+            let needle = query.to_lowercase();
+            Ok(values
+                .into_iter()
+                .filter(|item| {
+                    needle.is_empty()
+                        || item
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&needle)
+                        || item
+                            .get("artist")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&needle)
+                })
+                .collect())
+        }
+        _ => Err("不支持的音乐服务器搜索类型".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn subsonic_detail(
+    window: WebviewWindow,
+    account_id: String,
+    kind: String,
+    item_id: String,
+) -> Result<Vec<Value>, String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    let (method, params, key) = match kind.as_str() {
+        "albums" => ("getAlbum", vec![("id", item_id)], "song"),
+        "artists" => ("getArtist", vec![("id", item_id)], "artist"),
+        "playlists" => ("getPlaylist", vec![("id", item_id)], "playlist"),
+        _ => return Err("不支持的音乐服务器详情类型".into()),
+    };
+    let param_refs = params
+        .iter()
+        .map(|(key, value)| (*key, value.clone()))
+        .collect::<Vec<_>>();
+    let response = json_request(&account, method, &param_refs).await?;
+    if kind == "artists" {
+        let artist = response
+            .get("artist")
+            .and_then(Value::as_object)
+            .ok_or("音乐服务器艺人信息无效")?;
+        let mut songs = Vec::new();
+        for album in as_objects(artist.get("album")).into_iter().take(40) {
+            let Some(album_id) = album.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Ok(album_result) =
+                json_request(&account, "getAlbum", &[("id", album_id.into())]).await
+            {
+                if let Some(album_data) = album_result.get("album").and_then(Value::as_object) {
+                    songs.extend(
+                        as_objects(album_data.get("song"))
+                            .into_iter()
+                            .map(|item| song_dto(&account, item, Some(album_data), false)),
+                    );
+                }
+            }
+        }
+        return Ok(songs);
+    }
+    let container_key = if kind == "albums" {
+        "album"
+    } else {
+        "playlist"
+    };
+    let parent = response.get(container_key).and_then(Value::as_object);
+    let song_key = if kind == "albums" { key } else { "entry" };
+    Ok(parent
+        .map(|container| {
+            as_objects(container.get(song_key))
+                .into_iter()
+                .map(|song| song_dto(&account, song, Some(container), false))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn subsonic_stream_url(
+    window: WebviewWindow,
+    account_id: String,
+    song_id: String,
+) -> Result<String, String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    endpoint_url(
+        &account,
+        "stream",
+        &[("id", song_id), ("format", "raw".into())],
+        true,
+    )
+    .map(|url| url.to_string())
+}
+
+#[tauri::command]
+pub async fn subsonic_cover(
+    window: WebviewWindow,
+    account_id: String,
+    cover_id: String,
+) -> Result<Vec<u8>, String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    if cover_id.is_empty()
+        || !cover_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("封面编号无效".into());
+    }
+    let url = endpoint_url(&account, "getCoverArt", &[("id", cover_id)], false)?;
+    let (status, bytes) = request_bytes(url, MAX_COVER_BYTES).await?;
+    if !(200..300).contains(&status) {
+        return Err("音乐服务器封面请求失败".into());
+    }
+    let is_image = bytes.starts_with(&[0xff, 0xd8])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP");
+    if !is_image {
+        return Err("音乐服务器没有返回有效封面".into());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+pub async fn subsonic_lyrics(
+    window: WebviewWindow,
+    account_id: String,
+    song_id: String,
+) -> Result<Option<String>, String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    let song = json_request(&account, "getSong", &[("id", song_id)]).await?;
+    let Some(song) = song.get("song").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let artist = {
+        let value = text(song, "artist");
+        if value.is_empty() {
+            text(song, "displayArtist")
+        } else {
+            value
+        }
+    };
+    let title = text(song, "title");
+    if artist.is_empty() || title.is_empty() {
+        return Ok(None);
+    }
+    let response = json_request(
+        &account,
+        "getLyrics",
+        &[("artist", artist.into()), ("title", title.into())],
+    )
+    .await?;
+    let lyrics = response.get("lyrics").and_then(Value::as_object);
+    Ok(lyrics
+        .and_then(|item| {
+            ["value", "content", "text"].iter().find_map(|key| {
+                item.get(*key)
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+            })
+        })
+        .map(str::to_string))
+}
+
+#[tauri::command]
+pub async fn subsonic_star(
+    window: WebviewWindow,
+    account_id: String,
+    song_id: String,
+    starred: bool,
+) -> Result<(), String> {
+    ensure_main(&window)?;
+    let account = find_account(&account_id)?;
+    let method = if starred { "star" } else { "unstar" };
+    json_request(&account, method, &[("id", song_id)]).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_rest_base_url, AccountSummary, AuthMode, ServerAccount};
+
+    #[test]
+    fn normalize_rest_base_url_preserves_context_path() {
+        assert_eq!(
+            normalize_rest_base_url("https://music.example")
+                .unwrap()
+                .as_str(),
+            "https://music.example/rest"
+        );
+        assert_eq!(
+            normalize_rest_base_url("https://music.example/navidrome/")
+                .unwrap()
+                .as_str(),
+            "https://music.example/navidrome/rest"
+        );
+        assert_eq!(
+            normalize_rest_base_url("https://music.example/navidrome/rest")
+                .unwrap()
+                .as_str(),
+            "https://music.example/navidrome/rest"
+        );
+        assert!(normalize_rest_base_url("ftp://music.example").is_err());
+        assert!(normalize_rest_base_url("https://user:pass@music.example").is_err());
+    }
+
+    #[test]
+    fn api_key_auth_does_not_require_username() {
+        let account = ServerAccount {
+            summary: AccountSummary {
+                id: "id".into(),
+                name: "n".into(),
+                base_url: "https://music.example".into(),
+                username: String::new(),
+                auth_mode: AuthMode::ApiKey,
+                server_type: String::new(),
+                server_version: String::new(),
+                api_version: "1.16.1".into(),
+                open_subsonic: false,
+                extensions: vec![],
+            },
+            secret: "secret".into(),
+        };
+        let url = super::endpoint_url(&account, "ping", &[], true).unwrap();
+        let pairs = url
+            .query_pairs()
+            .map(|(key, _)| key.to_string())
+            .collect::<Vec<_>>();
+        assert!(pairs.iter().any(|key| key == "apiKey"));
+        assert!(!pairs
+            .iter()
+            .any(|key| matches!(key.as_str(), "u" | "p" | "s" | "t")));
+    }
+}

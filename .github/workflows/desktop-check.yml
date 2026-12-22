@@ -83,7 +83,7 @@ jobs:
                   src-tauri/src/commands/qq.rs src-tauri/src/commands/audio_tag.rs
                   src-tauri/src/commands/kugou.rs src-tauri/src/commands/webdav.rs
                   src-tauri/src/commands/qishui.rs src-tauri/src/commands/qishui_parse.rs
-                  src-tauri/src/commands/qishui_protocol.rs
+                  src-tauri/src/commands/qishui_protocol.rs src-tauri/src/commands/subsonic.rs
 
             - name: Run non-UI regression tests
               run: >-
@@ -104,6 +104,7 @@ jobs:
                   scripts/download-metadata.test.cjs scripts/audio-fade.test.cjs
                   scripts/global-shortcut.test.cjs
                   scripts/cache-maintenance.test.cjs scripts/cache-bridge.test.cjs
+                  scripts/lyric-supplement.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit
@@ -124,4 +125,4 @@ jobs:
                   commands::qishui::tests commands::qishui_parse::tests commands::qishui_protocol::tests
                   commands::audio_tag::tests
                   commands::global_shortcut::
-                  commands::system_util::
+                  commands::system_util:: commands::subsonic::tests

@@ -13,6 +13,7 @@
  * 富歌词字段（ttml / yrc / qrc / krc / romanization / lines）全程透传并写入关联缓存。
  */
 import { isSameMedia } from '@common/mediaKey';
+import { canApplyLyricSupplement, extractLyricAuxiliary } from '@common/lyricSupplement';
 import type { IMediaMeta } from '@appTypes/infra/mediaMeta';
 import { normalizeLyricLines } from '@infra/pluginManager/main/normalizer';
 import { tauriInvoke } from '../../ipc';
@@ -526,4 +527,101 @@ export async function getLyricAdapterWeb(
     }
 
     return null;
+}
+
+// ─── 在线补全译文（独立缓存，不改写 associatedLyric） ───
+
+/** 在线译文补全所需的 mediaMeta 读写 */
+export interface ILyricSupplementMetaProvider {
+    getLyricTranslationCache(
+        platform: string,
+        musicId: string,
+    ):
+        | Promise<IMediaMeta['lyricTranslationCache'] | null>
+        | IMediaMeta['lyricTranslationCache']
+        | null;
+    setLyricTranslationCache(
+        platform: string,
+        musicId: string,
+        cache: NonNullable<IMediaMeta['lyricTranslationCache']>,
+    ): Promise<void> | void;
+}
+
+/** getLyricTranslationSupplement 所需依赖 */
+export interface ILyricTranslationSupplementDeps {
+    callPluginMethod: CallPluginMethodFn;
+    meta: ILyricSupplementMetaProvider;
+    /** 返回支持 lyric 搜索且已启用的插件平台名列表 */
+    listLyricSearchPlugins?: () => Array<{ platform: string }>;
+}
+
+export interface ILyricTranslationSupplementParams {
+    musicItem: IMusic.IMusicItem;
+    /** 当前正在显示的歌词源（只读，用于校验译文能否真正配上原文） */
+    originalSource: ILyric.ILyricSource;
+    originalFingerprint: string;
+}
+
+/**
+ * 为当前歌词原文在线补全译文。
+ * 1. 命中同一原文指纹的补全缓存直接返回，不联网；
+ * 2. 否则跨插件匹配同一首歌的歌词，只接受能真正配到原文行上的译文，并写入补全缓存。
+ */
+export async function getLyricTranslationSupplement(
+    params: ILyricTranslationSupplementParams,
+    deps: ILyricTranslationSupplementDeps,
+): Promise<ILyric.ILyricTranslationSupplement | null> {
+    const { musicItem, originalSource, originalFingerprint } = params;
+
+    const cached = await deps.meta.getLyricTranslationCache(
+        musicItem.platform,
+        String(musicItem.id),
+    );
+    if (
+        cached &&
+        cached.originalFingerprint === originalFingerprint &&
+        typeof cached.translation === 'string' &&
+        cached.translation.trim()
+    ) {
+        const romanization =
+            typeof cached.romanization === 'string' && cached.romanization.trim()
+                ? cached.romanization
+                : undefined;
+        return { translation: cached.translation, ...(romanization ? { romanization } : {}) };
+    }
+
+    const plugins = deps.listLyricSearchPlugins?.() ?? [];
+    if (!musicItem.title || plugins.length === 0) return null;
+
+    const matched = await matchTrackAcrossPlugins<ILyric.ILyricTranslationSupplement>({
+        musicItem,
+        plugins,
+        searchType: 'lyric',
+        callPluginMethod: deps.callPluginMethod,
+        // 补全场景下本平台插件也可能正好有译文（例如下载歌曲保留原平台 ID），不排除本平台
+        excludeOwnPlatform: false,
+        extract: async (candidate, platform) => {
+            const lyricSource = await deps.callPluginMethod({
+                platform,
+                method: 'getLyric',
+                args: [candidate],
+            });
+            // 用 pickLyricSource 取协议字段，避免把翻译-only 源提升成原文
+            const supplement = extractLyricAuxiliary(pickLyricSource(lyricSource));
+            if (!supplement) return null;
+            return canApplyLyricSupplement(originalSource, supplement) ? supplement : null;
+        },
+    });
+    if (!matched) return null;
+
+    try {
+        await deps.meta.setLyricTranslationCache(musicItem.platform, String(musicItem.id), {
+            originalFingerprint,
+            translation: matched.result.translation,
+            ...(matched.result.romanization ? { romanization: matched.result.romanization } : {}),
+        });
+    } catch {
+        // 补全缓存写入失败不影响本次补全结果
+    }
+    return matched.result;
 }

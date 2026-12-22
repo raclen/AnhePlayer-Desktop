@@ -20,6 +20,7 @@ pub mod qishui;
 mod qishui_parse;
 mod qishui_protocol;
 pub mod qq;
+pub mod subsonic;
 pub mod system_util;
 pub mod tray;
 pub mod updater;

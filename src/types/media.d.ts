@@ -187,6 +187,14 @@ declare namespace ILyric {
         /** 酷狗 KRC 逐字歌词（明文；加密数据请由插件先解密） */
         krc?: string;
     }
+
+    /** 在线补全得到的译文（只补原文缺失的译文/音译，不携带原文） */
+    interface ILyricTranslationSupplement {
+        /** 译文：带时间戳 LRC 或纯文本 */
+        translation: string;
+        /** 音译：带时间戳 LRC 或纯文本 */
+        romanization?: string;
+    }
 }
 
 declare namespace IComment {

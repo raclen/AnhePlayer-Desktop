@@ -7,15 +7,17 @@ export const PLATFORM_LABEL_MAP: Record<string, string> = {
     mg: '咪咕音乐',
     qs: '汽水',
     qishui: '汽水',
+    subsonic: '音乐服务器',
     bili: 'B站',
     local: '本地音乐',
 };
 
 /** 将平台标识（如 wy / kw / kg）转换为可展示的平台名称。 */
 export function getPlatformLabel(platform?: string): string {
-    const code = (platform ?? '').trim();
-    if (!code) return '';
-    return PLATFORM_LABEL_MAP[code] ?? PLATFORM_LABEL_MAP[code.toLowerCase()] ?? code;
+    const value = (platform ?? '').trim();
+    if (!value) return '';
+    const code = value.startsWith('subsonic:') ? 'subsonic' : value;
+    return PLATFORM_LABEL_MAP[code] ?? PLATFORM_LABEL_MAP[code.toLowerCase()] ?? value;
 }
 
 export function formatSourcePlatform(

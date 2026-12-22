@@ -33,7 +33,8 @@ export type HiddenNavItem =
     | 'radio'
     | 'qq-music'
     | 'kugou-music'
-    | 'qishui-music';
+    | 'qishui-music'
+    | 'subsonic';
 
 interface _IAppConfig {
     '$schema-version': number;
@@ -97,6 +98,8 @@ interface _IAppConfig {
     'lyric.strokeColor': string;
     /** 无歌词时自动联网搜索匹配 */
     'lyric.autoMatch': boolean;
+    /** 当前歌词只有原文时联网从歌词插件补全译文并缓存 */
+    'lyric.translationSupplement': boolean;
 
     /** 是否启用本地快捷键 */
     'shortCut.enableLocal': boolean;

@@ -44,13 +44,38 @@ type LocalMusicSortBy = 'title' | 'artist' | 'album' | 'duration' | 'createdAt' 
 const SORT_OPTIONS: Array<{
     value: LocalMusicSortBy;
     labelKey: string;
+    shortLabelKey: string;
 }> = [
-    { value: 'title', labelKey: 'local_music.sort_by_title' },
-    { value: 'artist', labelKey: 'local_music.sort_by_artist' },
-    { value: 'album', labelKey: 'local_music.sort_by_album' },
-    { value: 'duration', labelKey: 'local_music.sort_by_duration' },
-    { value: 'createdAt', labelKey: 'local_music.sort_by_created_at' },
-    { value: 'fileMtime', labelKey: 'local_music.sort_by_file_mtime' },
+    {
+        value: 'title',
+        labelKey: 'local_music.sort_by_title',
+        shortLabelKey: 'local_music.sort_short_title',
+    },
+    {
+        value: 'artist',
+        labelKey: 'local_music.sort_by_artist',
+        shortLabelKey: 'local_music.sort_short_artist',
+    },
+    {
+        value: 'album',
+        labelKey: 'local_music.sort_by_album',
+        shortLabelKey: 'local_music.sort_short_album',
+    },
+    {
+        value: 'duration',
+        labelKey: 'local_music.sort_by_duration',
+        shortLabelKey: 'local_music.sort_short_duration',
+    },
+    {
+        value: 'createdAt',
+        labelKey: 'local_music.sort_by_created_at',
+        shortLabelKey: 'local_music.sort_short_created_at',
+    },
+    {
+        value: 'fileMtime',
+        labelKey: 'local_music.sort_by_file_mtime',
+        shortLabelKey: 'local_music.sort_short_file_mtime',
+    },
 ];
 
 /** 未知旧值回退到默认排序，避免比较器拿到 undefined。 */
@@ -209,33 +234,25 @@ export default function LocalMusicPage() {
     const statusColumn = useStatusColumn();
 
     const isEmpty = !loading && totalCount === 0;
+    const activeSortOption = SORT_OPTIONS.find((o) => o.value === sortBy)!;
+    const sortDirectionHint = t(
+        sortDescending ? 'local_music.sort_descending_hint' : 'local_music.sort_ascending_hint',
+    );
+
+    const handleTabChange = useCallback((key: string) => {
+        setActiveTab(key as LocalMusicTab);
+        setSortMenuOpen(false);
+    }, []);
 
     return (
         <div className="p-local-music">
-            {/* ── 页头 ── */}
+            {/* ── 页头（标题 + 全局搜索 + 扫描文件夹） ── */}
             <div className="p-local-music__header">
                 <div className="p-local-music__title-row">
                     <h2 className="p-local-music__title">{t('local_music.title')}</h2>
                     {scanning && <RefreshCw size={20} className="p-local-music__scan-indicator" />}
                 </div>
-                <Button
-                    variant="secondary"
-                    size="md"
-                    icon={<FolderSearch size={16} />}
-                    onClick={handleScanFolder}
-                >
-                    {t('local_music.scan_folder')}
-                </Button>
-            </div>
-
-            {/* ── TabBar + 搜索框 ── */}
-            <div className="p-local-music__tab-row">
-                <TabBar
-                    items={tabItems}
-                    activeKey={activeTab}
-                    onChange={(k) => setActiveTab(k as LocalMusicTab)}
-                />
-                <div className="p-local-music__tools">
+                <div className="p-local-music__header-actions">
                     <Input
                         className="p-local-music__search"
                         prefix={<Search size={14} />}
@@ -245,57 +262,60 @@ export default function LocalMusicPage() {
                         allowClear
                         onClear={() => setSearchValue('')}
                     />
+                    <Button
+                        variant="secondary"
+                        size="md"
+                        icon={<FolderSearch size={16} />}
+                        onClick={handleScanFolder}
+                    >
+                        {t('local_music.scan_folder')}
+                    </Button>
+                </div>
+            </div>
+
+            {/* ── TabBar + 单曲排序控件 ── */}
+            <div className="p-local-music__tab-row">
+                <TabBar
+                    items={tabItems}
+                    activeKey={activeTab}
+                    mode="scroll"
+                    onChange={handleTabChange}
+                />
+                {activeTab === 'songs' && (
                     <div className="p-local-music__sort">
-                        <button
-                            type="button"
-                            className={cn('p-local-music__sort-trigger', sortMenuOpen && 'is-open')}
-                            aria-haspopup="menu"
-                            aria-expanded={sortMenuOpen}
-                            title={t('local_music.sort_by', {
-                                label: t(SORT_OPTIONS.find((o) => o.value === sortBy)!.labelKey),
-                            })}
-                            onClick={() => setSortMenuOpen((open) => !open)}
-                        >
-                            <ArrowDownUp size={16} aria-hidden="true" />
-                            <span>{t(SORT_OPTIONS.find((o) => o.value === sortBy)!.labelKey)}</span>
-                            {sortDescending ? (
-                                <ArrowDown
-                                    size={14}
-                                    aria-label={t('local_music.sort_descending')}
-                                />
-                            ) : (
-                                <ArrowUp size={14} aria-label={t('local_music.sort_ascending')} />
-                            )}
-                        </button>
+                        <div className="p-local-music__sort-split">
+                            <button
+                                type="button"
+                                className={cn(
+                                    'p-local-music__sort-trigger',
+                                    sortMenuOpen && 'is-open',
+                                )}
+                                aria-haspopup="menu"
+                                aria-expanded={sortMenuOpen}
+                                title={t('local_music.sort_by', {
+                                    label: t(activeSortOption.labelKey),
+                                })}
+                                onClick={() => setSortMenuOpen((open) => !open)}
+                            >
+                                <ArrowDownUp size={14} aria-hidden="true" />
+                                <span>{t(activeSortOption.shortLabelKey)}</span>
+                            </button>
+                            <button
+                                type="button"
+                                className="p-local-music__sort-dir"
+                                aria-label={sortDirectionHint}
+                                title={sortDirectionHint}
+                                onClick={() => setSortDescending(!sortDescending)}
+                            >
+                                {sortDescending ? (
+                                    <ArrowDown size={14} aria-hidden="true" />
+                                ) : (
+                                    <ArrowUp size={14} aria-hidden="true" />
+                                )}
+                            </button>
+                        </div>
                         {sortMenuOpen && (
                             <div className="p-local-music__sort-menu" role="menu">
-                                <button
-                                    type="button"
-                                    className="p-local-music__sort-option p-local-music__sort-option--direction"
-                                    role="menuitem"
-                                    title={t(
-                                        sortDescending
-                                            ? 'local_music.sort_descending_hint'
-                                            : 'local_music.sort_ascending_hint',
-                                    )}
-                                    onClick={() => setSortDescending(!sortDescending)}
-                                >
-                                    <span className="p-local-music__sort-option-icon">
-                                        {sortDescending ? (
-                                            <ArrowDown size={15} aria-hidden="true" />
-                                        ) : (
-                                            <ArrowUp size={15} aria-hidden="true" />
-                                        )}
-                                    </span>
-                                    <span>
-                                        {t(
-                                            sortDescending
-                                                ? 'local_music.sort_descending'
-                                                : 'local_music.sort_ascending',
-                                        )}
-                                    </span>
-                                </button>
-                                <div className="p-local-music__sort-divider" />
                                 {SORT_OPTIONS.map((option) => (
                                     <button
                                         key={option.value}
@@ -322,7 +342,7 @@ export default function LocalMusicPage() {
                             </div>
                         )}
                     </div>
-                </div>
+                )}
             </div>
 
             {/* ── Tab 内容 ── */}

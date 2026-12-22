@@ -24,6 +24,8 @@ export const RoutePaths = {
     KugouMusic: 'kugou-music',
     /** 汽水音乐账号（创建 / 收藏歌单） */
     QishuiMusic: 'qishui-music',
+    /** Subsonic/OpenSubsonic 音乐服务器曲库 */
+    Subsonic: 'subsonic',
     /** 全球网络电台 */
     Radio: 'radio',
     /** 搜索 — 需 :query */

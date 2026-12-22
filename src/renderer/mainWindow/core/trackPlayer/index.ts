@@ -43,6 +43,7 @@ import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
 import kugouConcept from '@infra/kugouAccount/renderer';
+import subsonic, { parseSubsonicPlatform } from '@infra/subsonic/renderer';
 import { conceptQualityToKey, qualityKeyToConcept } from '@infra/kugouAccount/common/playback';
 import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
@@ -111,7 +112,14 @@ const wmaDeps = { invoke: tauriInvoke, toAssetUrl: pathToAssetUrl };
 interface TrackSource {
     media: IResolvedMediaSource;
     music: IMusic.IMusicItem;
-    provider: 'downloaded' | 'plugin' | 'netease-account' | 'kugou-concept' | 'radio' | 'local-wma';
+    provider:
+        | 'downloaded'
+        | 'plugin'
+        | 'netease-account'
+        | 'kugou-concept'
+        | 'radio'
+        | 'local-wma'
+        | 'subsonic';
     hash?: string;
     sourceHash?: string;
     alternate?: boolean;
@@ -2451,6 +2459,17 @@ class TrackPlayer {
                 return stream
                     ? { media: { ...stream, publicOnly: true }, music, provider: 'radio' }
                     : null;
+            }
+            const subsonicAccountId = parseSubsonicPlatform(music.platform);
+            if (subsonicAccountId) {
+                const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
+                throwIfLxCancelled(stage.signal);
+                return {
+                    media: { url, quality },
+                    music,
+                    provider: 'subsonic',
+                    requestedQuality: quality,
+                };
             }
             const local = await this.tryLocalSource(
                 music,

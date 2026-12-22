@@ -30,6 +30,15 @@ export interface IMediaMeta {
         /** 歌词来源：手动关联优先于本地歌词，自动在线匹配只能兜底；旧记录缺省按手动兼容 */
         source?: 'manual' | 'auto';
     };
+    /** 在线补全的歌词译文缓存；按原文指纹校验，不改写 associatedLyric */
+    lyricTranslationCache?: {
+        /** 当前歌词原文的稳定指纹，原文变化后缓存失效 */
+        originalFingerprint: string;
+        /** 译文：带时间戳 LRC 或纯文本 */
+        translation: string;
+        /** 音译：带时间戳 LRC 或纯文本 */
+        romanization?: string;
+    };
     /** 用户设置的歌词时间偏移（秒），正值歌词提前，负值延后 */
     lyricOffset?: number;
     /** 为无本地封面的曲目自动匹配并缓存的在线封面 URL */

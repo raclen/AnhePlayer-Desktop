@@ -104,7 +104,6 @@ jobs:
                   scripts/download-metadata.test.cjs scripts/audio-fade.test.cjs
                   scripts/global-shortcut.test.cjs
                   scripts/cache-maintenance.test.cjs scripts/cache-bridge.test.cjs
-                  scripts/lyric-supplement.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit

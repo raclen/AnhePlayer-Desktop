@@ -762,8 +762,6 @@
             "enable_desktop_desc": "支持桌面与播放器内同步",
             "auto_match_label": "自动匹配歌词",
             "auto_match_desc": "无歌词时自动联网搜索匹配并缓存",
-            "translation_supplement_label": "歌词在线补全翻译",
-            "translation_supplement_desc": "当前歌词只有原文时，联网从已启用的歌词插件匹配译文并缓存；不改写原文，不使用机器翻译",
             "always_on_top_label": "桌面歌词置顶",
             "always_on_top_desc": "歌词窗口始终在最前方",
             "lock_label": "锁定桌面歌词",

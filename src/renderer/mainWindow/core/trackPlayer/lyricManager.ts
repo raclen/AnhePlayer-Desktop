@@ -6,10 +6,8 @@
  */
 import LyricParser from '@common/lyricParser';
 import { compositeKey } from '@common/mediaKey';
-import { mergeLyricSupplement } from '@common/lyricSupplement';
 import pluginManager from '@infra/pluginManager/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
-import appConfig from '@infra/appConfig/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
 import kugouConcept from '@infra/kugouAccount/renderer';
 import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
@@ -21,11 +19,7 @@ const OFFSET_PERSIST_DELAY = 500;
 
 class LyricManager {
     private parser: LyricParser | null = null;
-    /** 当前歌词对应的原始歌词源，用于在线补全译文与校验 */
-    private currentLyricSource: ILyric.ILyricSource | null = null;
     private currentMusicKey: string | null = null;
-    /** 每次 fetchLyric / reset 递增，用于丢弃切歌或重新加载歌词后的迟到结果 */
-    private fetchEpoch = 0;
     /** 当前歌曲的 platform + musicId，用于写入 mediaMeta */
     private currentPlatform: string | null = null;
     private currentMusicId: string | null = null;
@@ -37,15 +31,14 @@ class LyricManager {
     /** 获取并解析歌词 */
     async fetchLyric(musicItem: IMusic.IMusicItem): Promise<void> {
         const key = compositeKey(musicItem.platform, musicItem.id);
-        const epoch = ++this.fetchEpoch;
         this.currentMusicKey = key;
         this.currentPlatform = musicItem.platform;
         this.currentMusicId = String(musicItem.id);
 
         // 从 mediaMeta 恢复该歌曲的歌词偏移和关联歌词信息
         const meta = await mediaMeta.getMeta(musicItem.platform, String(musicItem.id));
-        // 等待期间可能已切歌或重新加载歌词，丢弃本次结果，避免覆盖新歌的偏移与关联歌词
-        if (!this.isCurrentFetch(key, epoch)) return;
+        // 等待期间可能已切歌，丢弃本次结果，避免覆盖新歌的偏移与关联歌词
+        if (this.currentMusicKey !== key) return;
         this.userOffset = meta?.lyricOffset ?? 0;
         store.set(associatedLyricAtom, meta?.associatedLyric?.musicItem ?? null);
 
@@ -84,22 +77,20 @@ class LyricManager {
                 }
             }
 
-            // 切歌或重新加载了歌词，丢弃旧结果
-            if (!this.isCurrentFetch(key, epoch)) return;
+            // 切歌了，丢弃旧结果
+            if (this.currentMusicKey !== key) return;
 
             if (!this.hasLyricSource(lyricSource)) {
                 this.parser = null;
-                this.currentLyricSource = null;
                 store.set(currentLyricAtom, null);
                 return;
             }
 
-            this.parser = new LyricParser(lyricSource.rawLrc ?? '', {
+            this.parser = new LyricParser(lyricSource?.rawLrc ?? '', {
                 musicItem,
-                translation: lyricSource.translation,
-                lyricSource,
+                translation: lyricSource?.translation,
+                lyricSource: lyricSource ?? undefined,
             });
-            this.currentLyricSource = lyricSource;
 
             // C-17: 初始定位到当前播放时间（恢复播放等场景，避免歌词从头开始）
             const currentTime = store.get(progressAtom).currentTime;
@@ -107,14 +98,9 @@ class LyricManager {
                 parser: this.parser,
                 currentLrc: this.parser.getPosition(currentTime + this.userOffset) ?? undefined,
             });
-
-            if (!this.parser.hasTranslation) {
-                void this.supplementTranslation(musicItem, key, epoch, lyricSource);
-            }
         } catch {
-            if (this.isCurrentFetch(key, epoch)) {
+            if (this.currentMusicKey === key) {
                 this.parser = null;
-                this.currentLyricSource = null;
                 store.set(currentLyricAtom, null);
             }
         }
@@ -137,9 +123,7 @@ class LyricManager {
 
     /** 重置 */
     reset(): void {
-        this.fetchEpoch++;
         this.parser = null;
-        this.currentLyricSource = null;
         this.currentMusicKey = null;
         this.currentPlatform = null;
         this.currentMusicId = null;
@@ -181,15 +165,12 @@ class LyricManager {
     async refreshLyric(musicItem: IMusic.IMusicItem): Promise<void> {
         // 清除当前歌词状态，让 fetchLyric 重新加载
         this.parser = null;
-        this.currentLyricSource = null;
         this.currentMusicKey = null;
         store.set(currentLyricAtom, null);
         await this.fetchLyric(musicItem);
     }
 
-    private hasLyricSource(
-        source: ILyric.ILyricSource | null | undefined,
-    ): source is ILyric.ILyricSource {
+    private hasLyricSource(source: ILyric.ILyricSource | null | undefined): boolean {
         return !!(
             source?.rawLrc ||
             source?.ttml ||
@@ -199,51 +180,6 @@ class LyricManager {
             source?.lines?.length ||
             source?.translation
         );
-    }
-
-    /** 当前 fetch 是否仍是活动请求（切歌、重新加载歌词或 reset 后旧结果作废） */
-    private isCurrentFetch(key: string, epoch: number): boolean {
-        return this.currentMusicKey === key && this.fetchEpoch === epoch;
-    }
-
-    /**
-     * 当前歌词没有译文且开启了「歌词在线补全翻译」时，后台联网补全译文。
-     * 只补译文、不改写原文；迟到结果在切歌、重新加载歌词或关闭开关后丢弃。
-     */
-    private async supplementTranslation(
-        musicItem: IMusic.IMusicItem,
-        key: string,
-        epoch: number,
-        baseSource: ILyric.ILyricSource,
-    ): Promise<void> {
-        if (appConfig.getConfigByKey('lyric.translationSupplement') !== true) return;
-        try {
-            const supplement = await pluginManager.adapters.supplementLyricTranslation(
-                musicItem,
-                baseSource,
-            );
-            if (!supplement) return;
-            if (!this.isCurrentFetch(key, epoch)) return;
-            if (appConfig.getConfigByKey('lyric.translationSupplement') !== true) return;
-
-            const merged = mergeLyricSupplement(baseSource, supplement);
-            const parser = new LyricParser(merged.rawLrc ?? '', {
-                musicItem,
-                translation: merged.translation,
-                lyricSource: merged,
-            });
-            if (!parser.hasTranslation) return;
-
-            this.parser = parser;
-            this.currentLyricSource = merged;
-            const currentTime = store.get(progressAtom).currentTime;
-            store.set(currentLyricAtom, {
-                parser,
-                currentLrc: parser.getPosition(currentTime + this.userOffset) ?? undefined,
-            });
-        } catch {
-            // 在线补全失败不影响本地歌词显示
-        }
     }
 }
 

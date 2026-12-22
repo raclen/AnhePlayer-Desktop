@@ -82,10 +82,6 @@ interface IMod {
     getAllPluginMeta(): Promise<IPluginMetaAll>;
     getCachedPlugins(): IPlugin.IPluginDelegate[] | null;
     getLyric(musicItem: IMusic.IMusicItem): Promise<ILyric.ILyricSource | null>;
-    supplementLyricTranslation?(
-        musicItem: IMusic.IMusicItem,
-        originalSource: ILyric.ILyricSource,
-    ): Promise<ILyric.ILyricTranslationSupplement | null>;
     getMediaSource(
         params: IGetMediaSourceParams & { hash: string },
     ): Promise<IGetMediaSourceResult | null>;
@@ -614,19 +610,6 @@ const adapters = {
      */
     async getLyric(musicItem: IMusic.IMusicItem): Promise<ILyric.ILyricSource | null> {
         return mod.getLyric(musicItem);
-    },
-
-    /**
-     * 在线补全当前歌词的译文（只返回译文/音译，不改写原文）。
-     * 是否启用由调用方按配置判断；bridge 缺失时返回 null。
-     */
-    async supplementLyricTranslation(
-        musicItem: IMusic.IMusicItem,
-        originalSource: ILyric.ILyricSource,
-    ): Promise<ILyric.ILyricTranslationSupplement | null> {
-        return typeof mod.supplementLyricTranslation === 'function'
-            ? mod.supplementLyricTranslation(musicItem, originalSource)
-            : null;
     },
 };
 

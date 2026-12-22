@@ -14,8 +14,6 @@
 import { nanoid } from 'nanoid';
 import { compare } from 'compare-versions';
 import { LOCAL_PLUGIN_HASH } from '@common/constant';
-import { compositeKey } from '@common/mediaKey';
-import { getLyricOriginalFingerprint } from '@common/lyricSupplement';
 import {
     CONTEXT_BRIDGE_KEY,
     PLUGIN_BACKUP_DIR_NAME,
@@ -59,7 +57,7 @@ import type {
 } from '@appTypes/infra/pluginManager';
 import { tauriInvoke } from '../ipc';
 import { joinPath } from './data/pathUtils';
-import { getLyricAdapterWeb, getLyricTranslationSupplement } from './pluginManager/lyricAdapter';
+import { getLyricAdapterWeb } from './pluginManager/lyricAdapter';
 import { findMatchingMusicOnPlugin } from './pluginManager/trackMatcher';
 import localPluginDefine, { configureLocalPluginDeps } from './pluginManager/localPlugin';
 import { parseLxMeta, resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
@@ -273,12 +271,6 @@ class TauriPluginManagerService {
 
     /** 音源选择代数单调递增，防止 A→B→A 复用旧播放任务。 */
     private sourceSelectionEpoch = 0;
-
-    /** 在线补全译文进行中的请求去重（key = 复合键 + 原文指纹） */
-    private lyricSupplementInFlight = new Map<
-        string,
-        Promise<ILyric.ILyricTranslationSupplement | null>
-    >();
 
     /** 插件目录路径 */
     private pluginBasePath = '';
@@ -1472,47 +1464,6 @@ class TauriPluginManagerService {
     }
 
     /**
-     * 为当前歌词原文在线补全译文（是否启用由调用方按配置判断）。
-     * 结果只写入 mediaMeta.lyricTranslationCache，不改写 associatedLyric。
-     */
-    public async supplementLyricTranslation(
-        musicItem: IMusic.IMusicItem,
-        originalSource: ILyric.ILyricSource,
-    ): Promise<ILyric.ILyricTranslationSupplement | null> {
-        await this.pluginsReadyPromise;
-
-        const fingerprint = getLyricOriginalFingerprint(originalSource);
-        const key = `${compositeKey(musicItem.platform, String(musicItem.id))}\u0000${fingerprint}`;
-        const pending = this.lyricSupplementInFlight.get(key);
-        if (pending) return pending;
-
-        const task = getLyricTranslationSupplement(
-            { musicItem, originalSource, originalFingerprint: fingerprint },
-            {
-                callPluginMethod: (p) => this.callPluginMethod(p as any),
-                meta: {
-                    getLyricTranslationCache: async (platform, musicId) => {
-                        const mod = (window as any)[META_KEY];
-                        const meta = await mod?.getMeta?.(platform, musicId);
-                        return meta?.lyricTranslationCache ?? null;
-                    },
-                    setLyricTranslationCache: async (platform, musicId, cache) => {
-                        const mod = (window as any)[META_KEY];
-                        await mod?.setMeta?.(platform, musicId, { lyricTranslationCache: cache });
-                    },
-                },
-                listLyricSearchPlugins: () => this.listLyricSearchPlugins(),
-            },
-        )
-            .catch((): ILyric.ILyricTranslationSupplement | null => null)
-            .finally(() => {
-                this.lyricSupplementInFlight.delete(key);
-            });
-        this.lyricSupplementInFlight.set(key, task);
-        return task;
-    }
-
-    /**
      * 解析音源重定向：检查源插件是否设置了 sourceRedirectPlatform，
      * 如果目标插件存在且支持 getMediaSource，则返回目标插件的 hash。
      * 只做一层重定向（不递归），避免循环。
@@ -2389,10 +2340,6 @@ export function registerTauriPluginManagerBridge(): void {
         getAllPluginMeta: () => service.getAllPluginMeta(),
         getCachedPlugins: () => service.getCachedPlugins(),
         getLyric: (musicItem: IMusic.IMusicItem) => service.getLyric(musicItem),
-        supplementLyricTranslation: (
-            musicItem: IMusic.IMusicItem,
-            originalSource: ILyric.ILyricSource,
-        ) => service.supplementLyricTranslation(musicItem, originalSource),
         getMediaSource: (params: IGetMediaSourceAdapterParams) => service.getMediaSource(params),
         onPluginListChanged: (cb: (plugins: IPlugin.IPluginDelegate[]) => void) =>
             service.addChangeListener(cb),

@@ -1827,6 +1827,74 @@ test('暂停取消正在预取的地址，迟到结果不会覆盖手动选择',
     assert.deepEqual(history, ['1', '3']);
 });
 
+test('提前整首预加载：起播 3 秒后预下载 Blob 并在自然切歌时直接复用本地 Blob URL', async () => {
+    const revoked = [];
+    const created = [];
+    const fakeBytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00]);
+    const fakeUrl = {
+        createObjectURL: () => {
+            const blobUrl = `blob:test/${created.length + 1}`;
+            created.push(blobUrl);
+            return blobUrl;
+        },
+        revokeObjectURL: (url) => revoked.push(url),
+    };
+    const fakeFetch = async (url) => {
+        assert.match(String(url), /^https:\/\/fixture\.invalid\/2$/);
+        return {
+            ok: true,
+            headers: new Headers({
+                'content-type': 'audio/mpeg',
+                'content-length': String(fakeBytes.byteLength),
+            }),
+            body: {
+                getReader() {
+                    let sent = false;
+                    return {
+                        async read() {
+                            if (sent) return { done: true, value: undefined };
+                            sent = true;
+                            return { done: false, value: fakeBytes };
+                        },
+                        async cancel() {},
+                    };
+                },
+            },
+        };
+    };
+    const { player, media, clock, trace } = trackPlayer({
+        tracks: 2,
+        globals: { fetch: fakeFetch, URL: fakeUrl, Blob, Uint8Array, Headers },
+        provider: ({ quality, musicItem }) =>
+            Promise.resolve({ url: `https://fixture.invalid/${musicItem.id}`, quality }),
+    });
+    const first = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await first;
+
+    // 播放满 3 秒即触发下一首预加载（不用等到曲终前 8 秒）
+    media.emit('timeUpdate', { currentTime: 3, duration: 240 });
+    await flush();
+    await clock.advance(150);
+    await flush();
+    assert.equal(created.length, 1);
+
+    // 即使当前歌曲又播放了超过 2 分钟，已预加载完成的 Blob 也不会过期
+    await clock.advance(150_150);
+    media.emit('ended');
+    await clock.advance(150_250);
+    media.go();
+    await flush();
+    assert.equal(media.source.url, created[0]);
+    assert.equal(trace.filter(([event, , id]) => event === 'resolve' && id === '2').length, 1);
+    assert.equal(revoked.length, 0);
+
+    // 释放当前音源后应立即回收 Blob URL，避免内存泄漏
+    media.source.releaseLocalCache?.();
+    assert.deepEqual(revoked, [created[0]]);
+});
+
 test('队列筛选保留实际下标、顺序与重复曲目', () => {
     const { filterQueueEntries } = loadModules(virtualClock())(`${trackRoot}/queueSearch.ts`);
     const repeated = { id: '1', platform: 'tx', title: 'Ａ Letter', artist: 'Artist' };

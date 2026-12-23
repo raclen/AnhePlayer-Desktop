@@ -87,7 +87,7 @@ import {
 import PlayQueue from './playQueue';
 import LyricManager from './lyricManager';
 import type { IPlayOptions, IResolvedMediaSource } from './types';
-import type { AudioStreamSpec } from './streamSpec';
+import { parseAudioStreamSpec, type AudioStreamSpec } from './streamSpec';
 import { logPlayback, playbackSessionId, summarizePlaybackError } from './diagnostics';
 import {
     store,
@@ -107,9 +107,14 @@ const TRACK_RESOLVE_BUDGET_MS = 8_000;
 const ACCOUNT_RESOLVE_BUDGET_MS = 2_500;
 const SOURCE_MATCH_TIMEOUT_MS = 4_000;
 const SOURCE_RECOVERY_ATTEMPT_MS = 6_000;
-const NEXT_ADDRESS_LEAD_SECONDS = 8;
+const NEXT_PRELOAD_START_SECONDS = 3;
+const NEXT_ADDRESS_LEAD_SECONDS = 30;
 const NEXT_ADDRESS_BUDGET_MS = 3_000;
-const NEXT_ADDRESS_MAX_AGE_MS = 12_000;
+const NEXT_ADDRESS_MAX_AGE_MS = 60_000;
+/** 预加载整首音频的安全上限与超时（避免极端超大文件或卡死连接占用内存） */
+const PRELOAD_AUDIO_MAX_BYTES = 120 * 1024 * 1024;
+const PRELOAD_AUDIO_TIMEOUT_MS = 3 * 60_000;
+const STREAM_SPEC_HEADER_BYTES = 4_096;
 /** 本地 WMA 首播转码独立预算：不占在线源的 8s/12s，切歌/暂停仍可取消。 */
 const WMA_PREPARE_TIMEOUT_MS = 5 * 60_000;
 const SOURCE_RECOVERY_BUDGET_MS = 90_000;
@@ -528,10 +533,7 @@ class TrackPlayer {
         const same = this.playQueue.getCurrentIndex() === index && this.isCurrentMusic(targetSlim);
         const restart = options.restartOnSameMedia !== false;
         const resumeAt = same && !restart ? store.get(progressAtom).currentTime : 0;
-        const prefetched =
-            options.autoAdvanceAt !== undefined && !same
-                ? this.getReadyNextAddress(queue, index)
-                : undefined;
+        const prefetched = !same ? this.takeReadyNextAddress(queue, index) : undefined;
         const task = this.beginPlaybackTask();
         task.autoAdvanceAt = options.autoAdvanceAt;
         // 明确重播 WMA 时重查源文件修订值；普通暂停/继续仍保留正在读取的租约。
@@ -560,7 +562,10 @@ class TrackPlayer {
             typeof this.audioController.fadeOutForSkip === 'function'
         ) {
             await this.audioController.fadeOutForSkip(task.signal);
-            if (!this.isPlaybackTaskActive(task, targetSlim)) return;
+            if (!this.isPlaybackTaskActive(task, targetSlim)) {
+                prefetched?.media.releaseLocalCache?.();
+                return;
+            }
         }
         if (!reuse) {
             this.activeSource = null;
@@ -1449,11 +1454,15 @@ class TrackPlayer {
     }
 
     private cancelNextAddress(): void {
-        this.nextAddress?.controller.abort();
+        const attempt = this.nextAddress;
         this.nextAddress = null;
+        if (!attempt) return;
+        attempt.controller.abort();
+        attempt.ready?.media.releaseLocalCache?.();
+        attempt.ready = undefined;
     }
 
-    private getReadyNextAddress(
+    private takeReadyNextAddress(
         queue: readonly IMusicItemSlim[],
         index: number,
     ): TrackSource | undefined {
@@ -1468,7 +1477,12 @@ class TrackPlayer {
             performance.now() > attempt.expiresAt
         )
             return undefined;
-        return attempt.ready;
+        const ready = attempt.ready;
+        attempt.ready = undefined;
+        this.nextAddress = null;
+        // 若仍在后台补全整首 Blob，立即中止下载；已完成的 Blob 归属权转移给本次播放
+        attempt.controller.abort();
+        return ready;
     }
 
     private preloadNextArtwork(artwork: string | null | undefined, signal: AbortSignal): void {
@@ -1488,36 +1502,163 @@ class TrackPlayer {
         }
     }
 
-    private async warmupSubsonicAudio(url: string, signal: AbortSignal): Promise<void> {
+    private buildMediaHeaders(source: IResolvedMediaSource): Record<string, string> | undefined {
+        const headers: Record<string, string> = {};
+        if (source.headers) Object.assign(headers, source.headers);
+        if (source.userAgent) headers['User-Agent'] = source.userAgent;
+        return Object.keys(headers).length > 0 ? headers : undefined;
+    }
+
+    private isHlsMediaUrl(source: IResolvedMediaSource): boolean {
+        const url = source.url ?? '';
+        const format = (source as { format?: string }).format;
+        return format === 'hls' || /\.m3u8(?:$|[?#])/i.test(url);
+    }
+
+    private async preloadFullAudioBlob(
+        source: TrackSource,
+        parentSignal: AbortSignal,
+    ): Promise<{
+        blobUrl: string;
+        releaseLocalCache: () => void;
+        streamSpec: AudioStreamSpec | null;
+    } | null> {
+        const rawUrl = source.media.url;
         if (
+            !rawUrl ||
+            parentSignal.aborted ||
             typeof fetch !== 'function' ||
-            typeof requestForwarder.isReady !== 'function' ||
-            !requestForwarder.isReady()
+            typeof URL?.createObjectURL !== 'function' ||
+            typeof Blob !== 'function' ||
+            rawUrl.startsWith('blob:') ||
+            rawUrl.startsWith('data:') ||
+            this.isHlsMediaUrl(source.media)
         )
-            return;
-        try {
-            const target = requestForwarder.buildProxyUrl(url);
-            const response = await fetch(target, {
-                method: 'GET',
-                headers: { Range: 'bytes=0-262143' },
-                signal,
-            });
-            // 仅预热连接与服务端文件缓存，读取至多 256 KB 后立即释放，避免误拉整首无损音频
-            const reader = response.body?.getReader();
-            if (!reader) return;
-            let received = 0;
-            try {
-                while (!signal.aborted && received < 262_144) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    received += value?.byteLength ?? 0;
-                }
-            } finally {
-                void reader.cancel().catch(() => {});
-            }
-        } catch {
-            // 预热失败不影响后续正常起播
+            return null;
+
+        let targetUrl = rawUrl;
+        const headers = this.buildMediaHeaders(source.media);
+        if (
+            typeof requestForwarder.isProxyRequired === 'function' &&
+            requestForwarder.isProxyRequired(rawUrl)
+        ) {
+            if (typeof requestForwarder.isReady !== 'function' || !requestForwarder.isReady())
+                return null;
+            targetUrl = requestForwarder.buildProxyUrl(rawUrl, headers);
         }
+
+        const controller = new AbortController();
+        const onParentAbort = () => controller.abort();
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+        const timer = setTimeout(() => controller.abort(), PRELOAD_AUDIO_TIMEOUT_MS);
+
+        try {
+            const response = await fetch(targetUrl, {
+                method: 'GET',
+                signal: controller.signal,
+            });
+            if (!response.ok || controller.signal.aborted) return null;
+
+            const contentType = (response.headers?.get('content-type') ?? '').toLowerCase();
+            if (
+                contentType.includes('text/html') ||
+                contentType.includes('application/json') ||
+                contentType.includes('mpegurl')
+            )
+                return null;
+
+            const contentLengthRaw = response.headers?.get('content-length');
+            const contentLength = contentLengthRaw ? Number(contentLengthRaw) : NaN;
+            if (Number.isFinite(contentLength) && contentLength > PRELOAD_AUDIO_MAX_BYTES)
+                return null;
+
+            let blob: Blob;
+            const reader = response.body?.getReader?.();
+            if (reader) {
+                const chunks: BlobPart[] = [];
+                let received = 0;
+                try {
+                    while (!controller.signal.aborted) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        if (!value?.byteLength) continue;
+                        received += value.byteLength;
+                        if (received > PRELOAD_AUDIO_MAX_BYTES) {
+                            void reader.cancel().catch(() => {});
+                            return null;
+                        }
+                        chunks.push(
+                            value.buffer.slice(
+                                value.byteOffset,
+                                value.byteOffset + value.byteLength,
+                            ) as ArrayBuffer,
+                        );
+                    }
+                } catch {
+                    void reader.cancel().catch(() => {});
+                    return null;
+                }
+                if (controller.signal.aborted || received === 0) return null;
+                const mime =
+                    contentType.startsWith('audio/') || contentType.startsWith('video/mp4')
+                        ? contentType.split(';')[0].trim()
+                        : undefined;
+                blob = new Blob(chunks, mime ? { type: mime } : undefined);
+            } else {
+                const fetched = await response.blob();
+                if (
+                    controller.signal.aborted ||
+                    fetched.size === 0 ||
+                    fetched.size > PRELOAD_AUDIO_MAX_BYTES
+                )
+                    return null;
+                blob = fetched;
+            }
+
+            let streamSpec: AudioStreamSpec | null = null;
+            try {
+                const head = await blob.slice(0, STREAM_SPEC_HEADER_BYTES).arrayBuffer();
+                streamSpec = parseAudioStreamSpec(new Uint8Array(head));
+            } catch {
+                streamSpec = null;
+            }
+
+            if (parentSignal.aborted) return null;
+            const blobUrl = URL.createObjectURL(blob);
+            let released = false;
+            const releaseLocalCache = () => {
+                if (released) return;
+                released = true;
+                URL.revokeObjectURL(blobUrl);
+            };
+            return { blobUrl, releaseLocalCache, streamSpec };
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+            parentSignal.removeEventListener('abort', onParentAbort);
+        }
+    }
+
+    private attachFullAudioPreload(attempt: NextAddressAttempt, source: TrackSource): void {
+        void this.preloadFullAudioBlob(source, attempt.controller.signal).then((preloaded) => {
+            if (!preloaded) return;
+            if (this.nextAddress !== attempt || attempt.controller.signal.aborted) {
+                preloaded.releaseLocalCache();
+                return;
+            }
+            attempt.ready = {
+                ...source,
+                media: {
+                    ...source.media,
+                    url: preloaded.blobUrl,
+                    releaseLocalCache: preloaded.releaseLocalCache,
+                },
+                streamSpec: preloaded.streamSpec ?? source.streamSpec,
+                prefetchedAddress: true,
+            };
+            attempt.expiresAt = Infinity;
+        });
     }
 
     private maybePrepareNextAddress({
@@ -1535,13 +1676,15 @@ class TrackPlayer {
             !this.activeSource ||
             this.activeSource !== this.announcedSource ||
             isRadioMedia(store.get(currentMusicAtom)) ||
-            !Number.isFinite(duration) ||
             !Number.isFinite(currentTime) ||
-            duration <= NEXT_ADDRESS_LEAD_SECONDS ||
-            currentTime >= duration ||
-            duration - currentTime > NEXT_ADDRESS_LEAD_SECONDS
+            currentTime < 0 ||
+            (Number.isFinite(duration) && currentTime >= duration)
         )
             return;
+        const shouldPrepare =
+            currentTime >= NEXT_PRELOAD_START_SECONDS ||
+            (Number.isFinite(duration) && duration - currentTime <= NEXT_ADDRESS_LEAD_SECONDS);
+        if (!shouldPrepare) return;
         const queue = this.playQueue.queue;
         const fromIndex = this.playQueue.getCurrentIndex();
         const targetIndex = this.playQueue.getNextIndex();
@@ -1566,7 +1709,7 @@ class TrackPlayer {
             targetIndex,
             quality: this.getDefaultQuality(),
             fallbackOrder: this.getQualityFallbackOrder(),
-            expiresAt: performance.now() + NEXT_ADDRESS_MAX_AGE_MS,
+            expiresAt: subsonicAccountId ? Infinity : performance.now() + NEXT_ADDRESS_MAX_AGE_MS,
             controller: new AbortController(),
         };
         this.nextAddress = attempt;
@@ -1597,13 +1740,9 @@ class TrackPlayer {
                         source.provider === 'subsonic' &&
                         isSameMedia(source.music, track)
                     ) {
-                        attempt.ready = { ...source, prefetchedAddress: true };
-                        if (source.media.url) {
-                            void this.warmupSubsonicAudio(
-                                source.media.url,
-                                attempt.controller.signal,
-                            );
-                        }
+                        const ready: TrackSource = { ...source, prefetchedAddress: true };
+                        attempt.ready = ready;
+                        this.attachFullAudioPreload(attempt, ready);
                     }
                 },
                 () => {},
@@ -1611,7 +1750,7 @@ class TrackPlayer {
             return;
         }
 
-        // 在线洛雪歌曲：预取播放地址、封面与歌词；不调用账号、清理下载记录或跨平台兜底。
+        // 在线洛雪歌曲：先取地址、封面与歌词，随后后台预下载整首音频到 Blob；不调用账号或跨平台兜底。
         void withinPlaybackWindow(window, NEXT_ADDRESS_BUDGET_MS, async (stage) => {
             const music = await this.getPlayableMusicItem(track);
             throwIfLxCancelled(stage.signal);
@@ -1629,7 +1768,9 @@ class TrackPlayer {
                     source.hash === plugin!.hash &&
                     isSameMedia(source.music, track)
                 ) {
-                    attempt.ready = { ...source, prefetchedAddress: true };
+                    const ready: TrackSource = { ...source, prefetchedAddress: true };
+                    attempt.ready = ready;
+                    this.attachFullAudioPreload(attempt, ready);
                 }
             },
             () => {},
@@ -1676,9 +1817,11 @@ class TrackPlayer {
         const preparedWma = wma.state === 'ready' ? wma.source : null;
         if (!this.isPlaybackTaskActive(task, track) || wma.state === 'cancelled') {
             preparedWma?.media.releaseLocalCache?.();
+            options.prefetched?.media.releaseLocalCache?.();
             return;
         }
         if (wma.state === 'failed') {
+            options.prefetched?.media.releaseLocalCache?.();
             this.playbackTask = null;
             task.controller.abort();
             this.finishPlaybackFailure(task, track, {
@@ -1699,6 +1842,7 @@ class TrackPlayer {
             options.reuse?.provider !== 'downloaded' &&
             options.failure?.source.provider !== 'downloaded';
         let preparedSourceHandedOff = false;
+        let prefetchedHandedOff = false;
         if (preparedWma) {
             // 转码耗时不计入起播预算，转码完成后重新给媒体起播留足时间。
             task.deadline = performance.now() + PLAYBACK_BUDGET_MS;
@@ -1810,6 +1954,7 @@ class TrackPlayer {
                 }
                 throwIfLxCancelled(stage.signal);
                 if (source === preparedWma) preparedSourceHandedOff = true;
+                if (source === options.prefetched) prefetchedHandedOff = true;
                 return this.startTrackSource(
                     source,
                     task.seekPosition ?? options.resumeAt,
@@ -1818,6 +1963,7 @@ class TrackPlayer {
             },
         }).finally(() => {
             if (!preparedSourceHandedOff) preparedWma?.media.releaseLocalCache?.();
+            if (!prefetchedHandedOff) options.prefetched?.media.releaseLocalCache?.();
         });
 
         if (!this.isPlaybackTaskActive(task, track) || result.status === 'cancelled') return;

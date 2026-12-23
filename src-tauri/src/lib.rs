@@ -227,6 +227,7 @@ pub fn run() {
             exit_app,
             restart_app,
             minimize_window,
+            grant_audio_output_permission,
             show_main_window,
             get_main_window_chrome,
             toggle_maximize,

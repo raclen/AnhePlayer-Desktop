@@ -589,6 +589,20 @@ QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传�
 
 ---
 
+### 3.15 音频输出设备列表依赖 WebView2 麦克风权限预置
+
+**触发信号**：设置页「音频输出设备」下拉只剩「系统默认」，或改动 `PlaybackSection` 的设备枚举逻辑。
+
+**根因/约束**：Chromium/WebView2 在页面未获得麦克风权限时，`enumerateDevices()` 只返回一个匿名的默认 `audiooutput`（`deviceId` 为空或 `default`），非默认输出设备不会暴露；`setSinkId` 切换非默认设备同样需要该权限。Chromium 未实现 `selectAudioOutput()`，不能依赖它。
+
+**正确做法**：Windows 由 Rust 命令 `grant_audio_output_permission` 通过 `ICoreWebView2Profile4::SetPermissionState` 为当前页面 origin（`window.url()`，生产为 `http://tauri.localhost`）预置 `COREWEBVIEW2_PERMISSION_KIND_MICROPHONE = ALLOW`；只设置权限，不调用 `getUserMedia`、不打开麦克风，也不采集音频。设置页挂载与启动恢复输出设备前先调用该命令，再 `enumerateDevices()` / `setSinkId`。枚举结果要过滤 `deviceId` 为空或 `default` 的占位项。
+
+**验证方式**：Chrome/Chromium 实测未授权时仅 1 个空 `audiooutput`，授予麦克风内容设置后返回全部输出设备（含标签）且 `setSinkId` 全部成功；本机 WebView2 首启后需确认设置页直接列出多台设备并可在重启后恢复选择。
+
+**适用范围**：Windows WebView2 的音频输出设备枚举与切换；非 Windows 平台该命令为空操作。
+
+---
+
 ## 四、已知问题（非本次引入）
 
 - `components/ui/MediaGrid` 用裸 `data.map` 渲染，未做虚拟化（`SongTable`/`QueueDrawer` 已用 react-virtuoso）；被 ArtistPage / RecommendSheetsPage / SearchPage 使用，结果集大时是内存隐患。

@@ -45,12 +45,14 @@ class LyricManager {
         try {
             let lyricSource: ILyric.ILyricSource | null = null;
             const subsonicAccountId = parseSubsonicPlatform(musicItem.platform);
-            if (subsonicAccountId) {
+            const hasManualAssociatedLyric =
+                !!meta?.associatedLyric && meta.associatedLyric.source !== 'auto';
+            if (subsonicAccountId && !hasManualAssociatedLyric) {
                 try {
                     const rawLrc = await subsonic.lyrics(subsonicAccountId, String(musicItem.id));
                     if (rawLrc) lyricSource = { rawLrc } as ILyric.ILyricSource;
                 } catch {
-                    // 服务器歌词不可用时保持空歌词，避免将带服务器账号 ID 的条目交给插件。
+                    // 服务器歌词不可用时继续尝试手动关联或自动匹配歌词
                 }
             }
             if (!lyricSource && musicItem.platform === KUGOU_CONCEPT_SOURCE) {
@@ -61,7 +63,7 @@ class LyricManager {
                     // 酷狗歌词失败时继续尝试本平台插件兜底。
                 }
             }
-            if (!lyricSource && !subsonicAccountId) {
+            if (!lyricSource) {
                 lyricSource = await pluginManager.adapters.getLyric(musicItem);
             }
 

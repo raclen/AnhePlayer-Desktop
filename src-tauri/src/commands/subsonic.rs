@@ -1096,6 +1096,80 @@ pub async fn subsonic_cover(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+fn format_lrc_timestamp(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    let millis = ms % 1000;
+    format!("[{mins:02}:{secs:02}.{millis:03}]")
+}
+
+fn is_main_lyric(entry: &Map<String, Value>) -> bool {
+    let kind = text(entry, "kind");
+    kind.is_empty() || kind.eq_ignore_ascii_case("main")
+}
+
+fn has_lyric_lines(entry: &Map<String, Value>) -> bool {
+    as_objects(entry.get("line"))
+        .iter()
+        .any(|line| !text(line, "value").trim().is_empty())
+}
+
+fn extract_structured_lyrics(response: &Value) -> Option<String> {
+    let list = response.get("lyricsList")?;
+    let entries = as_objects(list.get("structuredLyrics"));
+    // 优先选择主歌词且带时间轴的条目；跳过明确标记为翻译/音译的独立轨道
+    let chosen = entries
+        .iter()
+        .copied()
+        .find(|entry| {
+            is_main_lyric(entry)
+                && entry.get("synced").and_then(Value::as_bool) == Some(true)
+                && has_lyric_lines(entry)
+        })
+        .or_else(|| {
+            entries.iter().copied().find(|entry| {
+                entry.get("synced").and_then(Value::as_bool) == Some(true) && has_lyric_lines(entry)
+            })
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .copied()
+                .find(|entry| is_main_lyric(entry) && has_lyric_lines(entry))
+        })
+        .or_else(|| entries.iter().copied().find(|entry| has_lyric_lines(entry)))?;
+
+    let synced = chosen
+        .get("synced")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let offset = chosen.get("offset").and_then(Value::as_i64).unwrap_or(0);
+    let lines = as_objects(chosen.get("line"));
+    let mut has_text = false;
+    let rendered = lines
+        .into_iter()
+        .filter_map(|line| {
+            let value = text(line, "value").trim_end_matches(['\r', '\n']);
+            if synced {
+                let start = line.get("start").and_then(Value::as_i64)?;
+                if !value.trim().is_empty() {
+                    has_text = true;
+                }
+                // OpenSubsonic 规定 offset 单位为 ms，正值表示歌词提前出现
+                let adjusted = start.saturating_sub(offset).max(0) as u64;
+                Some(format!("{}{}", format_lrc_timestamp(adjusted), value))
+            } else {
+                if !value.trim().is_empty() {
+                    has_text = true;
+                }
+                Some(value.to_string())
+            }
+        })
+        .collect::<Vec<_>>();
+    has_text.then(|| rendered.join("\n"))
+}
+
 #[tauri::command]
 pub async fn subsonic_lyrics(
     window: WebviewWindow,
@@ -1104,7 +1178,23 @@ pub async fn subsonic_lyrics(
 ) -> Result<Option<String>, String> {
     ensure_main(&window)?;
     let account = find_account(&account_id)?;
-    let song = json_request(&account, "getSong", &[("id", song_id)]).await?;
+    // 优先使用 OpenSubsonic getLyricsBySongId，兼容 Navidrome 等伺服同步/内嵌歌词
+    let by_song_id = json_request(&account, "getLyricsBySongId", &[("id", song_id.clone())]).await;
+    if let Ok(response) = &by_song_id {
+        if let Some(lyrics) = extract_structured_lyrics(response) {
+            return Ok(Some(lyrics));
+        }
+    }
+    let song = match json_request(&account, "getSong", &[("id", song_id)]).await {
+        Ok(song) => song,
+        Err(error) => {
+            return if by_song_id.is_ok() {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+    };
     let Some(song) = song.get("song").and_then(Value::as_object) else {
         return Ok(None);
     };
@@ -1120,12 +1210,22 @@ pub async fn subsonic_lyrics(
     if artist.is_empty() || title.is_empty() {
         return Ok(None);
     }
-    let response = json_request(
+    let response = match json_request(
         &account,
         "getLyrics",
         &[("artist", artist.into()), ("title", title.into())],
     )
-    .await?;
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            return if by_song_id.is_ok() {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+    };
     let lyrics = response.get("lyrics").and_then(Value::as_object);
     Ok(lyrics
         .and_then(|item| {
@@ -1155,8 +1255,8 @@ pub async fn subsonic_star(
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_cover_size, filter_artists_by_query, normalize_rest_base_url, search_params,
-        AccountSummary, AuthMode, ServerAccount,
+        clamp_cover_size, extract_structured_lyrics, filter_artists_by_query,
+        normalize_rest_base_url, search_params, AccountSummary, AuthMode, ServerAccount,
     };
     use serde_json::json;
 
@@ -1246,5 +1346,65 @@ mod tests {
         assert_eq!(clamp_cover_size(Some(16)), Some(64));
         assert_eq!(clamp_cover_size(Some(300)), Some(300));
         assert_eq!(clamp_cover_size(Some(4096)), Some(1024));
+    }
+
+    #[test]
+    fn extract_structured_lyrics_prefers_synced_main_and_applies_offset() {
+        let response = json!({
+            "lyricsList": {
+                "structuredLyrics": [
+                    {
+                        "kind": "main",
+                        "synced": false,
+                        "line": [{ "value": "plain line" }]
+                    },
+                    {
+                        "kind": "translation",
+                        "synced": true,
+                        "line": [{ "start": 1000, "value": "翻译" }]
+                    },
+                    {
+                        "kind": "main",
+                        "synced": true,
+                        "offset": 200,
+                        "line": [
+                            { "start": 100, "value": "前奏" },
+                            { "start": 2500, "value": "第一句" }
+                        ]
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_structured_lyrics(&response).as_deref(),
+            Some("[00:00.000]前奏\n[00:02.300]第一句")
+        );
+    }
+
+    #[test]
+    fn extract_structured_lyrics_falls_back_to_unsynced_and_ignores_empty() {
+        let unsynced = json!({
+            "lyricsList": {
+                "structuredLyrics": [
+                    {
+                        "synced": false,
+                        "line": [{ "value": "line 1" }, { "value": "line 2" }]
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_structured_lyrics(&unsynced).as_deref(),
+            Some("line 1\nline 2")
+        );
+
+        let empty = json!({
+            "lyricsList": {
+                "structuredLyrics": [
+                    { "synced": true, "line": [{ "start": 0, "value": "   " }] }
+                ]
+            }
+        });
+        assert_eq!(extract_structured_lyrics(&empty), None);
     }
 }

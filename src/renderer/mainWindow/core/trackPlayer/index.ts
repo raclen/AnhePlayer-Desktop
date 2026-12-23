@@ -44,6 +44,7 @@ import fsUtil from '@infra/fsUtil/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
 import kugouConcept from '@infra/kugouAccount/renderer';
 import subsonic, {
+    getCachedSubsonicArtwork,
     isSubsonicCoverRef,
     parseSubsonicPlatform,
     resolveSubsonicArtwork,
@@ -479,7 +480,12 @@ class TrackPlayer {
         // 7. 恢复音频输出设备
         const device = appConfig.getConfigByKey('playMusic.audioOutputDevice');
         if (device?.deviceId) {
-            this.audioController.setSinkId(device.deviceId).catch(() => {});
+            // Chromium 未授予麦克风权限时无法切换到非默认输出设备，
+            // 先确保 Rust 侧已为应用页面预置权限。
+            void tauriInvoke('grant_audio_output_permission')
+                .catch(() => {})
+                .then(() => this.audioController.setSinkId(device.deviceId))
+                .catch(() => {});
         }
 
         // 8. 监听配置变化
@@ -1158,13 +1164,19 @@ class TrackPlayer {
     }
 
     /** 手动更换或内嵌封面后，立即刷新当前播放曲目的封面显示 */
-    updateCurrentMusicArtwork(musicItem: IMedia.IMediaBase, artwork: string): void {
+    updateCurrentMusicArtwork(musicItem: IMedia.IMediaBase, artwork: string, persist = true): void {
         if (!this.isCurrentMusic(musicItem)) return;
         const current = store.get(currentMusicAtom);
         if (!current) return;
         const savedRaw = syncKV.get('player.currentMusic');
         const raw = savedRaw && isSameMedia(savedRaw, current) ? savedRaw : current;
-        this.setCurrentMusic({ ...raw, artwork } as IMusic.IMusicItem, false);
+        const next = { ...raw, artwork } as IMusic.IMusicItem;
+        if (persist) {
+            this.setCurrentMusic(next, false);
+        } else {
+            // 仅更新内存展示态，避免把音乐服务器封面的 base64 data URL 写入 localStorage
+            store.set(currentMusicAtom, musicItemToSlim(next));
+        }
     }
 
     /** 本地音乐标签写入后，同步当前播放器的标题、音乐人与专辑显示。 */
@@ -1735,6 +1747,7 @@ class TrackPlayer {
                 ? result.source.music
                 : originalMusic;
             this.setCurrentMusic(music, !options.reuse && !options.failure);
+            this.hydrateSubsonicArtwork(music);
             if (this.historyPending) {
                 this.historyPending = false;
                 void addToRecentlyPlayed(music).catch(() => {});
@@ -2217,6 +2230,8 @@ class TrackPlayer {
         musicItem: IMusic.IMusicItem,
         updateHistory = false,
     ): Promise<void> {
+        // 音乐服务器曲目信息已由服务端返回，不走插件 getMusicInfo，避免覆盖已解析封面
+        if (parseSubsonicPlatform(musicItem.platform)) return;
         const actionId = this.playbackActionId;
         const localPath = await this.resolveEnrichLocalPath(musicItem);
 
@@ -2345,13 +2360,35 @@ class TrackPlayer {
      * @param fetchLyric 默认 true；元数据更新时传 false 避免重复加载
      */
     private setCurrentMusic(musicItem: IMusic.IMusicItem, fetchLyric = true): void {
-        store.set(currentMusicAtom, musicItemToSlim(musicItem));
+        const displayMusic = isSubsonicCoverRef(musicItem.artwork)
+            ? {
+                  ...musicItem,
+                  artwork: getCachedSubsonicArtwork(musicItem.artwork, 512) ?? musicItem.artwork,
+              }
+            : musicItem;
+        store.set(currentMusicAtom, musicItemToSlim(displayMusic));
         syncKV.set('player.currentMusic', musicItem);
         if (isRadioMedia(musicItem)) {
             this.lyricManager.reset();
         } else if (fetchLyric) {
             this.lyricManager.fetchLyric(musicItem);
         }
+    }
+
+    /** 仅更新当前曲目的内存封面，避免提前完成被 isCurrentMusic 丢弃或污染持久化存储 */
+    private hydrateSubsonicArtwork(music: IMusic.IMusicItem): void {
+        if (!isSubsonicCoverRef(music.artwork)) return;
+        const coverRef = music.artwork;
+        const cached = getCachedSubsonicArtwork(coverRef, 512);
+        if (cached) {
+            this.updateCurrentMusicArtwork(music, cached, false);
+            return;
+        }
+        void resolveSubsonicArtwork(coverRef, { size: 512 }).then((resolved) => {
+            if (resolved && this.isCurrentMusic(music)) {
+                this.updateCurrentMusicArtwork(music, resolved, false);
+            }
+        });
     }
 
     private resetProgress(): void {
@@ -2395,6 +2432,7 @@ class TrackPlayer {
             if (source && !controller.signal.aborted && this.isCurrentMusic(savedMusic)) {
                 // 启动时只预加载，不把地址就绪当作已切换或已播放。
                 this.loadTrackSource(source, savedProgress);
+                this.hydrateSubsonicArtwork(source.music);
             }
         } catch (error) {
             if (!controller.signal.aborted) {
@@ -2468,11 +2506,9 @@ class TrackPlayer {
             if (subsonicAccountId) {
                 const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
                 throwIfLxCancelled(stage.signal);
-                // 播放音乐服务器歌曲时再异步解析高清封面，既不阻塞起播，也让底栏与系统媒体控件正常显示封面。
+                // 预先触发高清封面拉取（共享去重缓存），待 setCurrentMusic 生效后再统一回填展示态
                 if (isSubsonicCoverRef(music.artwork)) {
-                    void resolveSubsonicArtwork(music.artwork, { size: 512 }).then((resolved) => {
-                        if (resolved) this.updateCurrentMusicArtwork(music, resolved);
-                    });
+                    void resolveSubsonicArtwork(music.artwork, { size: 512 });
                 }
                 return {
                     media: { url, quality },

@@ -43,7 +43,11 @@ import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
 import kugouConcept from '@infra/kugouAccount/renderer';
-import subsonic, { parseSubsonicPlatform } from '@infra/subsonic/renderer';
+import subsonic, {
+    isSubsonicCoverRef,
+    parseSubsonicPlatform,
+    resolveSubsonicArtwork,
+} from '@infra/subsonic/renderer';
 import { conceptQualityToKey, qualityKeyToConcept } from '@infra/kugouAccount/common/playback';
 import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
@@ -2464,6 +2468,12 @@ class TrackPlayer {
             if (subsonicAccountId) {
                 const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
                 throwIfLxCancelled(stage.signal);
+                // 播放音乐服务器歌曲时再异步解析高清封面，既不阻塞起播，也让底栏与系统媒体控件正常显示封面。
+                if (isSubsonicCoverRef(music.artwork)) {
+                    void resolveSubsonicArtwork(music.artwork, { size: 512 }).then((resolved) => {
+                        if (resolved) this.updateCurrentMusicArtwork(music, resolved);
+                    });
+                }
                 return {
                     media: { url, quality },
                     music,

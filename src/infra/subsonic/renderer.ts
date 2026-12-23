@@ -70,8 +70,12 @@ const service = {
         tauriInvoke<string>('subsonic_stream_url', { accountId, songId }),
     lyrics: (accountId: string, songId: string) =>
         tauriInvoke<string | null>('subsonic_lyrics', { accountId, songId }),
-    cover: (accountId: string, coverId: string) =>
-        tauriInvoke<ArrayBuffer | Uint8Array | number[]>('subsonic_cover', { accountId, coverId }),
+    cover: (accountId: string, coverId: string, size?: number) =>
+        tauriInvoke<ArrayBuffer | Uint8Array | number[]>('subsonic_cover', {
+            accountId,
+            coverId,
+            size,
+        }),
     star: (accountId: string, songId: string, starred: boolean) =>
         tauriInvoke<void>('subsonic_star', { accountId, songId, starred }),
 };
@@ -80,29 +84,74 @@ export function parseSubsonicPlatform(platform: string): string | null {
     return platform.startsWith('subsonic:') ? platform.slice('subsonic:'.length) || null : null;
 }
 
-// 封面并发上限：列表一次可能有几十张封面，逐张排队请求，避免同时打满 IPC 与服务端。
+// 封面并发上限：列表按需懒加载时限制并发，避免同时打满 IPC 与服务端。
 const MAX_CONCURRENT_COVERS = 4;
 // 封面缓存按字符数估算内存预算，超限时淘汰最久未使用的封面。
 const ARTWORK_CACHE_MAX_CHARS = 32 * 1024 * 1024;
+// 缺失或无效封面的失败冷却时间，避免列表滚动时反复打无效请求。
+const FAILED_ARTWORK_COOLDOWN_MS = 60_000;
 const artworkCache = new Map<string, string>();
 const artworkPending = new Map<string, Promise<string | undefined>>();
+const artworkFailedAt = new Map<string, number>();
 let artworkCacheChars = 0;
 let activeCovers = 0;
-const coverWaiters: Array<() => void> = [];
 
-function acquireCoverSlot(): Promise<void> {
+interface CoverWaiter {
+    grant: () => void;
+}
+
+const coverWaiters: CoverWaiter[] = [];
+
+export interface ResolveSubsonicArtworkOptions {
+    /** 向服务端请求缩略图的最大边长（像素），默认不缩放 */
+    size?: number;
+    /** 组件卸载或切换查询时用于取消尚未开始执行的排队请求 */
+    signal?: AbortSignal;
+}
+
+export function isSubsonicCoverRef(artwork: string | undefined): artwork is string {
+    return Boolean(artwork?.startsWith('subsonic-cover:'));
+}
+
+function parseSubsonicCoverRef(
+    artwork: string | undefined,
+    size?: number,
+): { accountId: string; coverId: string; key: string } | null {
+    if (!isSubsonicCoverRef(artwork)) return null;
+    const [, accountId, coverId] = artwork.split(':');
+    if (!accountId || !coverId) return null;
+    const sizeKey = size && size > 0 ? String(Math.round(size)) : 'full';
+    return { accountId, coverId, key: `${accountId}:${coverId}:${sizeKey}` };
+}
+
+function acquireCoverSlot(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     if (activeCovers < MAX_CONCURRENT_COVERS) {
         activeCovers += 1;
-        return Promise.resolve();
+        return Promise.resolve(true);
     }
-    return new Promise((resolve) => coverWaiters.push(resolve));
+    return new Promise<boolean>((resolve) => {
+        const onAbort = () => {
+            const index = coverWaiters.indexOf(waiter);
+            if (index >= 0) coverWaiters.splice(index, 1);
+            resolve(false);
+        };
+        const waiter: CoverWaiter = {
+            grant: () => {
+                signal?.removeEventListener('abort', onAbort);
+                resolve(true);
+            },
+        };
+        coverWaiters.push(waiter);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 function releaseCoverSlot(): void {
     const next = coverWaiters.shift();
     // 名额直接转交给等待者，activeCovers 保持不变，避免插队导致并发超限
-    if (next) next();
-    else activeCovers -= 1;
+    if (next) next.grant();
+    else activeCovers = Math.max(0, activeCovers - 1);
 }
 
 function readCachedArtwork(key: string): string | undefined {
@@ -113,7 +162,16 @@ function readCachedArtwork(key: string): string | undefined {
     return cached;
 }
 
+function isRecentlyFailed(key: string): boolean {
+    const failedAt = artworkFailedAt.get(key);
+    if (failedAt === undefined) return false;
+    if (Date.now() - failedAt < FAILED_ARTWORK_COOLDOWN_MS) return true;
+    artworkFailedAt.delete(key);
+    return false;
+}
+
 function cacheArtwork(key: string, dataUrl: string): void {
+    artworkFailedAt.delete(key);
     const previous = artworkCache.get(key);
     if (previous !== undefined) {
         artworkCache.delete(key);
@@ -140,6 +198,39 @@ function forgetAccountArtwork(accountId: string): void {
         artworkCache.delete(key);
         artworkCacheChars -= value?.length ?? 0;
     }
+    for (const key of [...artworkFailedAt.keys()]) {
+        if (key.startsWith(prefix)) artworkFailedAt.delete(key);
+    }
+}
+
+/** 同步读取已缓存的音乐服务器封面，供组件首帧无闪烁渲染。 */
+export function getCachedSubsonicArtwork(
+    artwork: string | undefined,
+    size?: number,
+): string | undefined {
+    const parsed = parseSubsonicCoverRef(artwork, size);
+    if (!parsed) return artwork;
+    return readCachedArtwork(parsed.key);
+}
+
+/** 等待进行中的共享请求，但调用方取消时立即返回，不中断底层共享拉取。 */
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.resolve(undefined);
+    return new Promise<T | undefined>((resolve) => {
+        const onAbort = () => resolve(undefined);
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            () => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(undefined);
+            },
+        );
+    });
 }
 
 /** Tauri 原始字节响应为 ArrayBuffer；兼容回退通道可能返回的 Uint8Array 或数字数组。 */
@@ -184,31 +275,63 @@ function toDataUrl(bytes: Uint8Array): string {
 
 export async function resolveSubsonicArtwork(
     artwork: string | undefined,
+    options?: ResolveSubsonicArtworkOptions,
 ): Promise<string | undefined> {
-    if (!artwork?.startsWith('subsonic-cover:')) return artwork;
-    const [, accountId, coverId] = artwork.split(':');
-    if (!accountId || !coverId) return undefined;
-    const key = `${accountId}:${coverId}`;
+    const size = options?.size;
+    const signal = options?.signal;
+    const parsed = parseSubsonicCoverRef(artwork, size);
+    if (!parsed) return artwork;
+    if (signal?.aborted) return undefined;
+    const { accountId, coverId, key } = parsed;
     const cached = readCachedArtwork(key);
     if (cached) return cached;
-    const pending = artworkPending.get(key);
-    if (pending) return pending;
+    if (isRecentlyFailed(key)) return undefined;
+    const existing = artworkPending.get(key);
+    if (existing) return awaitWithSignal(existing, signal);
+
+    const acquired = await acquireCoverSlot(signal);
+    if (!acquired) return undefined;
+
+    // 排队等待槽位期间，可能已被其他组件拉取完成或已取消，复查后再发 IPC
+    if (signal?.aborted) {
+        releaseCoverSlot();
+        return undefined;
+    }
+    const cachedAfterWait = readCachedArtwork(key);
+    if (cachedAfterWait) {
+        releaseCoverSlot();
+        return cachedAfterWait;
+    }
+    if (isRecentlyFailed(key)) {
+        releaseCoverSlot();
+        return undefined;
+    }
+    const pendingAfterWait = artworkPending.get(key);
+    if (pendingAfterWait) {
+        releaseCoverSlot();
+        return awaitWithSignal(pendingAfterWait, signal);
+    }
+
     const request = (async () => {
-        await acquireCoverSlot();
         try {
-            const bytes = toBytes(await service.cover(accountId, coverId));
-            if (!bytes?.length) return undefined;
+            const bytes = toBytes(await service.cover(accountId, coverId, size));
+            if (!bytes?.length) {
+                artworkFailedAt.set(key, Date.now());
+                return undefined;
+            }
             const dataUrl = toDataUrl(bytes);
             cacheArtwork(key, dataUrl);
             return dataUrl;
         } catch {
+            artworkFailedAt.set(key, Date.now());
             return undefined;
         } finally {
+            artworkPending.delete(key);
             releaseCoverSlot();
         }
-    })().finally(() => artworkPending.delete(key));
+    })();
     artworkPending.set(key, request);
-    return request;
+    return awaitWithSignal(request, signal);
 }
 
 export default service;

@@ -22,6 +22,10 @@ const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 /// 专辑列表分页大小：列表页每页只拉取一屏封面，避免一次性并发请求数百张封面。
 const ALBUM_PAGE_SIZE: u32 = 50;
+/// 艺人详情并发拉取专辑曲目的最大并发数，兼顾速度与服务器负载。
+const ARTIST_ALBUM_CONCURRENCY: usize = 6;
+const MIN_COVER_SIZE: u32 = 64;
+const MAX_COVER_SIZE: u32 = 1024;
 const DEFAULT_API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "AnhePlayer";
 
@@ -749,6 +753,65 @@ pub fn subsonic_delete(window: WebviewWindow, id: String) -> Result<(), String> 
     write_accounts(&accounts)
 }
 
+async fn fetch_all_artists(account: &ServerAccount) -> Result<Vec<Value>, String> {
+    let result = json_request(account, "getArtists", &[]).await?;
+    let Some(container) = result.get("artists") else {
+        return Ok(Vec::new());
+    };
+    let mut artists = as_objects(container.get("artist"));
+    for index in as_objects(container.get("index")) {
+        artists.extend(as_objects(index.get("artist")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    Ok(artists
+        .into_iter()
+        .filter(|item| seen.insert(text(item, "id").to_string()))
+        .map(|item| artist_dto(account, item))
+        .collect())
+}
+
+fn filter_artists_by_query(artists: Vec<Value>, query: &str) -> Vec<Value> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    artists
+        .into_iter()
+        .filter(|item| {
+            item.get("name")
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(&needle)
+        })
+        .collect()
+}
+
+fn search_params(query: &str, kind: &str) -> Vec<(&'static str, String)> {
+    // 仅请求当前标签页所需类型，避免服务端白白执行多余的大表搜索。
+    let (song_count, album_count, artist_count) = match kind {
+        "songs" => ("100", "0", "0"),
+        "albums" => ("0", "100", "0"),
+        "artists" => ("0", "0", "100"),
+        _ => ("100", "100", "100"),
+    };
+    vec![
+        ("query", query.into()),
+        ("songCount", song_count.into()),
+        ("songOffset", "0".into()),
+        ("albumCount", album_count.into()),
+        ("albumOffset", "0".into()),
+        ("artistCount", artist_count.into()),
+        ("artistOffset", "0".into()),
+    ]
+}
+
+fn clamp_cover_size(size: Option<u32>) -> Option<u32> {
+    size.filter(|&value| value > 0)
+        .map(|value| value.clamp(MIN_COVER_SIZE, MAX_COVER_SIZE))
+}
+
 #[tauri::command]
 pub async fn subsonic_list(
     window: WebviewWindow,
@@ -775,22 +838,7 @@ pub async fn subsonic_list(
                 .map(|item| album_dto(&account, item))
                 .collect());
         }
-        "artists" => {
-            let result = json_request(&account, "getArtists", &[]).await?;
-            let Some(container) = result.get("artists") else {
-                return Ok(Vec::new());
-            };
-            let mut artists = as_objects(container.get("artist"));
-            for index in as_objects(container.get("index")) {
-                artists.extend(as_objects(index.get("artist")));
-            }
-            let mut seen = std::collections::HashSet::new();
-            return Ok(artists
-                .into_iter()
-                .filter(|item| seen.insert(text(item, "id").to_string()))
-                .map(|item| artist_dto(&account, item))
-                .collect());
-        }
+        "artists" => return fetch_all_artists(&account).await,
         "playlists" => json_request(&account, "getPlaylists", &[]).await?,
         "favorites" => {
             let result = match json_request(&account, "getStarred2", &[]).await {
@@ -812,21 +860,34 @@ pub async fn subsonic_list(
         .collect())
 }
 
-async fn search3(account: &ServerAccount, query: &str) -> Result<Value, String> {
-    json_request(
-        account,
-        "search3",
-        &[
-            ("query", query.into()),
-            ("songCount", "100".into()),
-            ("songOffset", "0".into()),
-            ("albumCount", "100".into()),
-            ("albumOffset", "0".into()),
-            ("artistCount", "100".into()),
-            ("artistOffset", "0".into()),
-        ],
-    )
-    .await
+async fn search_remote(
+    account: &ServerAccount,
+    method: &str,
+    query: &str,
+    kind: &str,
+) -> Result<Value, String> {
+    let params = search_params(query, kind);
+    json_request(account, method, &params).await
+}
+
+fn extract_search_items(account: &ServerAccount, response: &Value, kind: &str) -> Vec<Value> {
+    let key = match kind {
+        "songs" => "song",
+        "albums" => "album",
+        _ => "artist",
+    };
+    let mut objects = json_objects(response, "searchResult3", key);
+    if objects.is_empty() {
+        objects = json_objects(response, "searchResult2", key);
+    }
+    objects
+        .into_iter()
+        .map(|item| match kind {
+            "songs" => song_dto(account, item, None, false),
+            "albums" => album_dto(account, item),
+            _ => artist_dto(account, item),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -844,42 +905,49 @@ pub async fn subsonic_search(
             if query.is_empty() {
                 return Ok(Vec::new());
             }
-            let result = match search3(&account, query).await {
-                Ok(result) => result,
-                Err(_) => {
-                    json_request(
-                        &account,
-                        "search2",
-                        &[
-                            ("query", query.into()),
-                            ("songCount", "100".into()),
-                            ("songOffset", "0".into()),
-                            ("albumCount", "100".into()),
-                            ("albumOffset", "0".into()),
-                            ("artistCount", "100".into()),
-                            ("artistOffset", "0".into()),
-                        ],
-                    )
-                    .await?
+            let mut last_error: Option<String> = None;
+            let mut any_succeeded = false;
+            let mut items = match search_remote(&account, "search3", query, &kind).await {
+                Ok(result) => {
+                    any_succeeded = true;
+                    extract_search_items(&account, &result, &kind)
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    Vec::new()
                 }
             };
-            let (container, key) = match kind.as_str() {
-                "songs" => ("searchResult3", "song"),
-                "albums" => ("searchResult3", "album"),
-                _ => ("searchResult3", "artist"),
-            };
-            let mut objects = json_objects(&result, container, key);
-            if objects.is_empty() && container == "searchResult3" {
-                objects = json_objects(&result, "searchResult2", key);
+            // 部分服务器 search3 对中文/子串支持不完整，返回空或失败时回退 search2。
+            if items.is_empty() {
+                match search_remote(&account, "search2", query, &kind).await {
+                    Ok(result) => {
+                        any_succeeded = true;
+                        items = extract_search_items(&account, &result, &kind);
+                    }
+                    Err(error) => {
+                        if last_error.is_none() {
+                            last_error = Some(error);
+                        }
+                    }
+                }
             }
-            Ok(objects
-                .into_iter()
-                .map(|item| match kind.as_str() {
-                    "songs" => song_dto(&account, item, None, false),
-                    "albums" => album_dto(&account, item),
-                    _ => artist_dto(&account, item),
-                })
-                .collect())
+            // 艺人搜索仍为空时兜底全量艺人列表本地子串匹配，兼容中文分词与非前缀搜索。
+            if items.is_empty() && kind == "artists" {
+                match fetch_all_artists(&account).await {
+                    Ok(all_artists) => return Ok(filter_artists_by_query(all_artists, query)),
+                    Err(error) => {
+                        if last_error.is_none() {
+                            last_error = Some(error);
+                        }
+                    }
+                }
+            }
+            if items.is_empty() && !any_succeeded {
+                if let Some(error) = last_error {
+                    return Err(error);
+                }
+            }
+            Ok(items)
         }
         "playlists" | "favorites" => {
             let values = subsonic_list(window, account_id, kind.clone(), None).await?;
@@ -932,21 +1000,27 @@ pub async fn subsonic_detail(
             .get("artist")
             .and_then(Value::as_object)
             .ok_or("音乐服务器艺人信息无效")?;
+        let album_ids = as_objects(artist.get("album"))
+            .into_iter()
+            .take(40)
+            .filter_map(|album| album.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect::<Vec<_>>();
+        let account_ref = &account;
+        let album_results = futures_util::stream::iter(album_ids)
+            .map(|album_id| async move {
+                json_request(account_ref, "getAlbum", &[("id", album_id)]).await
+            })
+            .buffered(ARTIST_ALBUM_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
         let mut songs = Vec::new();
-        for album in as_objects(artist.get("album")).into_iter().take(40) {
-            let Some(album_id) = album.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if let Ok(album_result) =
-                json_request(&account, "getAlbum", &[("id", album_id.into())]).await
-            {
-                if let Some(album_data) = album_result.get("album").and_then(Value::as_object) {
-                    songs.extend(
-                        as_objects(album_data.get("song"))
-                            .into_iter()
-                            .map(|item| song_dto(&account, item, Some(album_data), false)),
-                    );
-                }
+        for album_result in album_results.into_iter().flatten() {
+            if let Some(album_data) = album_result.get("album").and_then(Value::as_object) {
+                songs.extend(
+                    as_objects(album_data.get("song"))
+                        .into_iter()
+                        .map(|item| song_dto(&account, item, Some(album_data), false)),
+                );
             }
         }
         return Ok(songs);
@@ -991,6 +1065,7 @@ pub async fn subsonic_cover(
     window: WebviewWindow,
     account_id: String,
     cover_id: String,
+    size: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
     ensure_main(&window)?;
     let account = find_account(&account_id)?;
@@ -1001,7 +1076,11 @@ pub async fn subsonic_cover(
     {
         return Err("封面编号无效".into());
     }
-    let url = endpoint_url(&account, "getCoverArt", &[("id", cover_id)], false)?;
+    let mut params = vec![("id", cover_id)];
+    if let Some(clamped) = clamp_cover_size(size) {
+        params.push(("size", clamped.to_string()));
+    }
+    let url = endpoint_url(&account, "getCoverArt", &params, false)?;
     let (status, bytes) = request_bytes(url, MAX_COVER_BYTES).await?;
     if !(200..300).contains(&status) {
         return Err("音乐服务器封面请求失败".into());
@@ -1075,7 +1154,11 @@ pub async fn subsonic_star(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_rest_base_url, AccountSummary, AuthMode, ServerAccount};
+    use super::{
+        clamp_cover_size, filter_artists_by_query, normalize_rest_base_url, search_params,
+        AccountSummary, AuthMode, ServerAccount,
+    };
+    use serde_json::json;
 
     #[test]
     fn normalize_rest_base_url_preserves_context_path() {
@@ -1127,5 +1210,41 @@ mod tests {
         assert!(!pairs
             .iter()
             .any(|key| matches!(key.as_str(), "u" | "p" | "s" | "t")));
+    }
+
+    #[test]
+    fn search_params_scopes_counts_to_kind() {
+        let params = search_params("周杰伦", "artists");
+        assert!(params.contains(&("songCount", "0".into())));
+        assert!(params.contains(&("albumCount", "0".into())));
+        assert!(params.contains(&("artistCount", "100".into())));
+
+        let song_params = search_params("七里香", "songs");
+        assert!(song_params.contains(&("songCount", "100".into())));
+        assert!(song_params.contains(&("albumCount", "0".into())));
+        assert!(song_params.contains(&("artistCount", "0".into())));
+    }
+
+    #[test]
+    fn filter_artists_matches_cjk_and_case_insensitive_substring() {
+        let artists = vec![
+            json!({ "id": "1", "name": "周杰伦", "title": "周杰伦" }),
+            json!({ "id": "2", "name": "Jay Chou / 周杰伦", "title": "Jay Chou / 周杰伦" }),
+            json!({ "id": "3", "name": "林俊杰", "title": "林俊杰" }),
+        ];
+        let matched = filter_artists_by_query(artists.clone(), "杰伦");
+        assert_eq!(matched.len(), 2);
+        let matched_en = filter_artists_by_query(artists, "jay");
+        assert_eq!(matched_en.len(), 1);
+        assert_eq!(matched_en[0]["id"], "2");
+    }
+
+    #[test]
+    fn clamp_cover_size_bounds_values() {
+        assert_eq!(clamp_cover_size(None), None);
+        assert_eq!(clamp_cover_size(Some(0)), None);
+        assert_eq!(clamp_cover_size(Some(16)), Some(64));
+        assert_eq!(clamp_cover_size(Some(300)), Some(300));
+        assert_eq!(clamp_cover_size(Some(4096)), Some(1024));
     }
 }

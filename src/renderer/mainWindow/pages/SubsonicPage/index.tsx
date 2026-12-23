@@ -19,7 +19,6 @@ import subsonic, {
     type SubsonicAccountInput,
     type SubsonicAuthMode,
     type SubsonicItem,
-    resolveSubsonicArtwork,
 } from '@infra/subsonic/renderer';
 import './index.scss';
 
@@ -27,6 +26,7 @@ type LibraryTab = 'songs' | 'albums' | 'artists' | 'playlists' | 'favorites';
 type DetailKind = 'albums' | 'artists' | 'playlists';
 
 const LIBRARY_TABS: LibraryTab[] = ['songs', 'albums', 'artists', 'playlists', 'favorites'];
+const SEARCH_DEBOUNCE_MS = 300;
 
 function messageOf(error: unknown, fallback: string): string {
     return typeof error === 'string' && error.trim() ? error : fallback;
@@ -38,6 +38,7 @@ export default function SubsonicPage() {
     const [accountId, setAccountId] = useState('');
     const [tab, setTab] = useState<LibraryTab>('albums');
     const [query, setQuery] = useState('');
+    const [debouncedQuery, setDebouncedQuery] = useState('');
     const [items, setItems] = useState<SubsonicItem[]>([]);
     const [songs, setSongs] = useState<IMusic.IMusicItem[]>([]);
     const [status, setStatus] = useState<RequestStatus>(RequestStatus.Idle);
@@ -50,7 +51,32 @@ export default function SubsonicPage() {
     const libraryRequestRef = useRef(0);
     const albumsOffsetRef = useRef(0);
     const loadingMoreRef = useRef(false);
+    const isComposingRef = useRef(false);
+    const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const account = accounts.find((item) => item.id === accountId) ?? null;
+
+    const scheduleDebouncedQuery = useCallback((nextValue: string, immediate = false) => {
+        if (debounceTimerRef.current) {
+            clearTimeout(debounceTimerRef.current);
+            debounceTimerRef.current = null;
+        }
+        if (immediate || !nextValue.trim()) {
+            setDebouncedQuery(nextValue);
+            return;
+        }
+        debounceTimerRef.current = setTimeout(() => {
+            debounceTimerRef.current = null;
+            setDebouncedQuery(nextValue);
+        }, SEARCH_DEBOUNCE_MS);
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            if (debounceTimerRef.current) {
+                clearTimeout(debounceTimerRef.current);
+            }
+        };
+    }, []);
 
     const loadAccounts = useCallback(
         async (preserveId?: string) => {
@@ -87,46 +113,35 @@ export default function SubsonicPage() {
             setStatus(RequestStatus.Idle);
             return;
         }
+        const trimmedQuery = debouncedQuery.trim();
+        if (!detail && tab === 'songs' && !trimmedQuery) {
+            albumsOffsetRef.current = 0;
+            setAlbumsEnd(true);
+            setSongs([]);
+            setItems([]);
+            setStatus(RequestStatus.Done);
+            return;
+        }
+        // 新请求开始前清空旧结果，避免切标签或搜索期间被旧数据遮挡加载状态
+        albumsOffsetRef.current = 0;
+        setAlbumsEnd(true);
+        setItems([]);
+        setSongs([]);
         setStatus(RequestStatus.Pending);
         try {
             if (detail) {
                 const result = await subsonic.detail(accountId, detail.kind, detail.item.id);
-                const nextSongs = await Promise.all(
-                    result.map(async (song) => ({
-                        ...song,
-                        artwork: await resolveSubsonicArtwork(song.artwork),
-                    })),
-                );
                 if (!isCurrentRequest()) return;
-                setSongs(nextSongs);
+                setSongs(result);
                 setItems([]);
-            } else if (query.trim() || tab === 'songs') {
-                if (!query.trim()) {
-                    setSongs([]);
-                    setItems([]);
-                    setStatus(RequestStatus.Done);
-                    return;
-                }
-                const result = await subsonic.search(accountId, query.trim(), tab);
+            } else if (trimmedQuery) {
+                const result = await subsonic.search(accountId, trimmedQuery, tab);
+                if (!isCurrentRequest()) return;
                 if (tab === 'songs' || tab === 'favorites') {
-                    const nextSongs = await Promise.all(
-                        (result as IMusic.IMusicItem[]).map(async (song) => ({
-                            ...song,
-                            artwork: await resolveSubsonicArtwork(song.artwork),
-                        })),
-                    );
-                    if (!isCurrentRequest()) return;
-                    setSongs(nextSongs);
+                    setSongs(result as IMusic.IMusicItem[]);
                     setItems([]);
                 } else {
-                    const nextItems = await Promise.all(
-                        result.map(async (item) => ({
-                            ...item,
-                            artwork: await resolveSubsonicArtwork(item.artwork),
-                        })),
-                    );
-                    if (!isCurrentRequest()) return;
-                    setItems(nextItems);
+                    setItems(result);
                     setSongs([]);
                 }
             } else if (tab === 'favorites') {
@@ -134,28 +149,16 @@ export default function SubsonicPage() {
                     accountId,
                     'favorites',
                 )) as IMusic.IMusicItem[];
-                const nextSongs = await Promise.all(
-                    favorites.map(async (song) => ({
-                        ...song,
-                        artwork: await resolveSubsonicArtwork(song.artwork),
-                    })),
-                );
                 if (!isCurrentRequest()) return;
-                setSongs(nextSongs);
+                setSongs(favorites);
                 setItems([]);
-            } else {
+            } else if (tab !== 'songs') {
                 const albums = tab === 'albums';
                 const result = await subsonic.list(accountId, tab, 0);
-                const nextItems = await Promise.all(
-                    result.map(async (item) => ({
-                        ...item,
-                        artwork: await resolveSubsonicArtwork(item.artwork),
-                    })),
-                );
                 if (!isCurrentRequest()) return;
                 albumsOffsetRef.current = result.length;
                 setAlbumsEnd(!albums || result.length < SUBSONIC_ALBUMS_PAGE_SIZE);
-                setItems(nextItems);
+                setItems(result);
                 setSongs([]);
             }
             if (isCurrentRequest()) setStatus(RequestStatus.Done);
@@ -168,11 +171,12 @@ export default function SubsonicPage() {
             setStatus(RequestStatus.Error);
             showToast(messageOf(error, t('subsonic.load_failed')), { type: 'warn' });
         }
-    }, [accountId, detail, query, tab, t]);
+    }, [accountId, detail, debouncedQuery, tab, t]);
 
     const loadMoreAlbums = useCallback(
         async (manual = false) => {
-            if (!accountId || detail || query.trim() || tab !== 'albums' || albumsEnd) return;
+            if (!accountId || detail || debouncedQuery.trim() || tab !== 'albums' || albumsEnd)
+                return;
             if (status === RequestStatus.Pending) return;
             // 滚动触发的自动加载在失败后暂停，等用户点击底部重试再继续，避免死循环重试
             if (!manual && loadMoreStatus === RequestStatus.Error) return;
@@ -182,16 +186,10 @@ export default function SubsonicPage() {
             setLoadMoreStatus(RequestStatus.Pending);
             try {
                 const result = await subsonic.list(accountId, 'albums', albumsOffsetRef.current);
-                const nextItems = await Promise.all(
-                    result.map(async (item) => ({
-                        ...item,
-                        artwork: await resolveSubsonicArtwork(item.artwork),
-                    })),
-                );
                 if (requestId !== libraryRequestRef.current) return;
                 albumsOffsetRef.current += result.length;
                 setAlbumsEnd(result.length < SUBSONIC_ALBUMS_PAGE_SIZE);
-                setItems((current) => [...current, ...nextItems]);
+                setItems((current) => [...current, ...result]);
                 setLoadMoreStatus(RequestStatus.Idle);
             } catch (error) {
                 if (requestId !== libraryRequestRef.current) return;
@@ -201,7 +199,7 @@ export default function SubsonicPage() {
                 loadingMoreRef.current = false;
             }
         },
-        [accountId, detail, query, tab, albumsEnd, loadMoreStatus, status, t],
+        [accountId, detail, debouncedQuery, tab, albumsEnd, loadMoreStatus, status, t],
     );
 
     useEffect(() => {
@@ -217,6 +215,15 @@ export default function SubsonicPage() {
     const tabItems = useMemo<TabItem[]>(
         () => LIBRARY_TABS.map((key) => ({ key, label: t(`subsonic.tab_${key}`) })),
         [t],
+    );
+
+    const gridItems = useMemo(
+        () =>
+            items.map((item) => ({
+                ...item,
+                title: item.title || item.name || '',
+            })) as IAlbum.IAlbumItem[],
+        [items],
     );
 
     const handleSave = useCallback(
@@ -256,10 +263,14 @@ export default function SubsonicPage() {
         [loadAccounts, t],
     );
 
-    const handleOpenDetail = useCallback((kind: DetailKind, item: SubsonicItem) => {
-        setDetail({ kind, item });
-        setQuery('');
-    }, []);
+    const handleOpenDetail = useCallback(
+        (kind: DetailKind, item: SubsonicItem) => {
+            setDetail({ kind, item });
+            setQuery('');
+            scheduleDebouncedQuery('', true);
+        },
+        [scheduleDebouncedQuery],
+    );
 
     const handleStar = useCallback(
         async (item: IMusic.IMusicItem, starred: boolean) => {
@@ -399,7 +410,30 @@ export default function SubsonicPage() {
                             <div className="p-subsonic__search-row">
                                 <Input
                                     value={query}
-                                    onChange={(event) => setQuery(event.target.value)}
+                                    onChange={(event) => {
+                                        const next = event.target.value;
+                                        setQuery(next);
+                                        if (!isComposingRef.current) {
+                                            scheduleDebouncedQuery(next);
+                                        }
+                                    }}
+                                    onCompositionStart={() => {
+                                        isComposingRef.current = true;
+                                    }}
+                                    onCompositionEnd={(event) => {
+                                        isComposingRef.current = false;
+                                        scheduleDebouncedQuery(event.currentTarget.value);
+                                    }}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' && !isComposingRef.current) {
+                                            scheduleDebouncedQuery(query, true);
+                                        }
+                                    }}
+                                    onClear={() => {
+                                        isComposingRef.current = false;
+                                        setQuery('');
+                                        scheduleDebouncedQuery('', true);
+                                    }}
                                     placeholder={t('subsonic.search_placeholder')}
                                     aria-label={t('subsonic.search_placeholder')}
                                     allowClear
@@ -409,7 +443,13 @@ export default function SubsonicPage() {
                                     size="sq"
                                     icon={<RefreshCw size={16} />}
                                     aria-label={t('common.refresh')}
-                                    onClick={() => void loadLibrary()}
+                                    onClick={() => {
+                                        if (query !== debouncedQuery) {
+                                            scheduleDebouncedQuery(query, true);
+                                        } else {
+                                            void loadLibrary();
+                                        }
+                                    }}
                                 />
                             </div>
                         </div>
@@ -478,17 +518,12 @@ export default function SubsonicPage() {
                         ) : items.length > 0 ? (
                             <>
                                 <MediaGrid
-                                    data={
-                                        items.map((item) => ({
-                                            ...item,
-                                            title: item.title || item.name || '',
-                                        })) as IAlbum.IAlbumItem[]
-                                    }
+                                    data={gridItems}
                                     requestStatus={status}
                                     onRetry={() => void loadLibrary()}
                                     enableLoadMore={
                                         tab === 'albums' &&
-                                        !query.trim() &&
+                                        !debouncedQuery.trim() &&
                                         !albumsEnd &&
                                         items.length > 0
                                     }
@@ -502,14 +537,18 @@ export default function SubsonicPage() {
                                         )
                                     }
                                     getSubtitle={(item) =>
-                                        item.artist ||
-                                        (item.worksNum != null
-                                            ? t('media.works_count', { count: item.worksNum })
-                                            : undefined)
+                                        tab === 'artists'
+                                            ? item.worksNum != null
+                                                ? t('media.works_count', { count: item.worksNum })
+                                                : undefined
+                                            : item.artist ||
+                                              (item.worksNum != null
+                                                  ? t('media.works_count', { count: item.worksNum })
+                                                  : undefined)
                                     }
                                     emptyTitle={t('subsonic.empty_results')}
                                 />
-                                {tab === 'albums' && !query.trim() && albumsEnd && (
+                                {tab === 'albums' && !debouncedQuery.trim() && albumsEnd && (
                                     <ListFooter status={RequestStatus.Done} />
                                 )}
                             </>

@@ -49,6 +49,7 @@ import subsonic, {
     parseSubsonicPlatform,
     resolveSubsonicArtwork,
 } from '@infra/subsonic/renderer';
+import requestForwarder from '@infra/requestForwarder/renderer';
 import { conceptQualityToKey, qualityKeyToConcept } from '@infra/kugouAccount/common/playback';
 import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
@@ -490,11 +491,7 @@ class TrackPlayer {
 
         // 8. 监听配置变化
         appConfig.onConfigUpdated((patch) => {
-            if (
-                'playMusic.prefetchNextAddress' in patch ||
-                'playMusic.defaultQuality' in patch ||
-                'playMusic.whenQualityMissing' in patch
-            )
+            if ('playMusic.defaultQuality' in patch || 'playMusic.whenQualityMissing' in patch)
                 this.cancelNextAddress();
             if ('playMusic.audioOutputDevice' in patch) {
                 this.audioController
@@ -1462,7 +1459,6 @@ class TrackPlayer {
     ): TrackSource | undefined {
         const attempt = this.nextAddress;
         if (
-            appConfig.getConfigByKey('playMusic.prefetchNextAddress') !== true ||
             !attempt?.ready ||
             attempt.queue !== queue ||
             attempt.fromIndex !== this.playQueue.getCurrentIndex() ||
@@ -1475,6 +1471,55 @@ class TrackPlayer {
         return attempt.ready;
     }
 
+    private preloadNextArtwork(artwork: string | null | undefined, signal: AbortSignal): void {
+        if (!artwork || signal.aborted) return;
+        if (isSubsonicCoverRef(artwork)) {
+            void resolveSubsonicArtwork(artwork, { size: 512, signal });
+            return;
+        }
+        if (typeof Image === 'function' && /^https?:\/\//i.test(artwork)) {
+            const img = new Image();
+            const onAbort = () => {
+                img.src = '';
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            img.onload = img.onerror = () => signal.removeEventListener('abort', onAbort);
+            img.src = artwork;
+        }
+    }
+
+    private async warmupSubsonicAudio(url: string, signal: AbortSignal): Promise<void> {
+        if (
+            typeof fetch !== 'function' ||
+            typeof requestForwarder.isReady !== 'function' ||
+            !requestForwarder.isReady()
+        )
+            return;
+        try {
+            const target = requestForwarder.buildProxyUrl(url);
+            const response = await fetch(target, {
+                method: 'GET',
+                headers: { Range: 'bytes=0-262143' },
+                signal,
+            });
+            // 仅预热连接与服务端文件缓存，读取至多 256 KB 后立即释放，避免误拉整首无损音频
+            const reader = response.body?.getReader();
+            if (!reader) return;
+            let received = 0;
+            try {
+                while (!signal.aborted && received < 262_144) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    received += value?.byteLength ?? 0;
+                }
+            } finally {
+                void reader.cancel().catch(() => {});
+            }
+        } catch {
+            // 预热失败不影响后续正常起播
+        }
+    }
+
     private maybePrepareNextAddress({
         currentTime,
         duration,
@@ -1485,7 +1530,6 @@ class TrackPlayer {
         if (
             this.nextAddress ||
             this.playbackTask ||
-            appConfig.getConfigByKey('playMusic.prefetchNextAddress') !== true ||
             store.get(repeatModeAtom) === RepeatMode.Loop ||
             this.audioController.playerState !== PlayerState.Playing ||
             !this.activeSource ||
@@ -1512,8 +1556,10 @@ class TrackPlayer {
         )
             return;
 
-        const plugin = this.getPreferredPlugin(track.platform);
-        if (!plugin || plugin.platform === LOCAL_PLUGIN_NAME) return;
+        const subsonicAccountId = parseSubsonicPlatform(track.platform);
+        const plugin = subsonicAccountId ? undefined : this.getPreferredPlugin(track.platform);
+        if (!subsonicAccountId && (!plugin || plugin.platform === LOCAL_PLUGIN_NAME)) return;
+
         const attempt: NextAddressAttempt = {
             queue,
             fromIndex,
@@ -1528,11 +1574,50 @@ class TrackPlayer {
             deadline: performance.now() + NEXT_ADDRESS_BUDGET_MS,
             signal: attempt.controller.signal,
         };
-        // 只解析预定插件的地址，不调用账号、清理下载记录、尝试跨平台或加载音频。
+
+        if (subsonicAccountId) {
+            void withinPlaybackWindow(window, NEXT_ADDRESS_BUDGET_MS, async (stage) => {
+                const music = await this.getPlayableMusicItem(track);
+                throwIfLxCancelled(stage.signal);
+                this.preloadNextArtwork(music.artwork, stage.signal);
+                void this.lyricManager.prefetchLyric?.(music);
+                const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
+                throwIfLxCancelled(stage.signal);
+                return {
+                    media: { url, quality: attempt.quality },
+                    music,
+                    provider: 'subsonic' as const,
+                    requestedQuality: attempt.quality,
+                };
+            }).then(
+                (source) => {
+                    if (
+                        this.nextAddress === attempt &&
+                        !attempt.controller.signal.aborted &&
+                        source.provider === 'subsonic' &&
+                        isSameMedia(source.music, track)
+                    ) {
+                        attempt.ready = { ...source, prefetchedAddress: true };
+                        if (source.media.url) {
+                            void this.warmupSubsonicAudio(
+                                source.media.url,
+                                attempt.controller.signal,
+                            );
+                        }
+                    }
+                },
+                () => {},
+            );
+            return;
+        }
+
+        // 在线洛雪歌曲：预取播放地址、封面与歌词；不调用账号、清理下载记录或跨平台兜底。
         void withinPlaybackWindow(window, NEXT_ADDRESS_BUDGET_MS, async (stage) => {
             const music = await this.getPlayableMusicItem(track);
             throwIfLxCancelled(stage.signal);
-            return this.resolvePluginSource(music, attempt.quality, plugin.hash, stage, {
+            this.preloadNextArtwork(music.artwork, stage.signal);
+            void this.lyricManager.prefetchLyric?.(music);
+            return this.resolvePluginSource(music, attempt.quality, plugin!.hash, stage, {
                 exactSource: true,
                 retryTransient: false,
             });
@@ -1541,7 +1626,7 @@ class TrackPlayer {
                 if (
                     this.nextAddress === attempt &&
                     !attempt.controller.signal.aborted &&
-                    source.hash === plugin.hash &&
+                    source.hash === plugin!.hash &&
                     isSameMedia(source.music, track)
                 ) {
                     attempt.ready = { ...source, prefetchedAddress: true };
@@ -2504,6 +2589,14 @@ class TrackPlayer {
             }
             const subsonicAccountId = parseSubsonicPlatform(music.platform);
             if (subsonicAccountId) {
+                const prefetched = options.prefetched;
+                if (
+                    prefetched?.provider === 'subsonic' &&
+                    prefetched.requestedQuality === quality &&
+                    isSameMedia(prefetched.music, music)
+                ) {
+                    return prefetched;
+                }
                 const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
                 throwIfLxCancelled(stage.signal);
                 // 预先触发高清封面拉取（共享去重缓存），待 setCurrentMusic 生效后再统一回填展示态

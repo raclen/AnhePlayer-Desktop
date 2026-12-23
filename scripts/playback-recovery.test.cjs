@@ -801,7 +801,6 @@ function trackPlayer({
     legacyPlayError,
     tracks = 2,
     backupPlatform = 'tx',
-    prefetchNextAddress = false,
     globals = {},
     activateSourceGroup,
     accountProvider,
@@ -825,10 +824,7 @@ function trackPlayer({
         ['speed', 1],
         ['progress', { currentTime: 0, duration: Infinity }],
     ]);
-    const config = new Map([
-        ['playMusic.defaultQuality', 'high'],
-        ['playMusic.prefetchNextAddress', prefetchNextAddress],
-    ]);
+    const config = new Map([['playMusic.defaultQuality', 'high']]);
     // 模拟旧版持久化偏好，确认移除设置后不会再影响恢复行为。
     if (legacyPlayError !== undefined) config.set('playMusic.playError', legacyPlayError);
     const kv = new Map();
@@ -979,6 +975,24 @@ function trackPlayer({
         },
         '@infra/downloadManager/renderer': { isDownloaded: () => false },
         '@infra/fsUtil/renderer': {},
+        '@infra/requestForwarder/renderer': {
+            isReady: () => false,
+            buildProxyUrl: (url) => url,
+        },
+        '@infra/subsonic/renderer': {
+            __esModule: true,
+            default: {
+                streamUrl: async (accountId, songId) =>
+                    `https://subsonic.invalid/${accountId}/${songId}?s=salt`,
+            },
+            getCachedSubsonicArtwork: () => undefined,
+            isSubsonicCoverRef: (artwork) => Boolean(artwork?.startsWith?.('subsonic-cover:')),
+            parseSubsonicPlatform: (platform) =>
+                platform?.startsWith?.('subsonic:')
+                    ? platform.slice('subsonic:'.length) || null
+                    : null,
+            resolveSubsonicArtwork: async () => undefined,
+        },
         '@infra/neteaseAccount/renderer': { getMusicUrl: accountProvider },
         'crypto-js': require('crypto-js'),
         '@infra/kugouAccount/renderer': {
@@ -1746,49 +1760,42 @@ test('暂停时切换本曲音质不会自动出声，恢复后才公布线路',
     assert.equal(values.get('playbackSource').resolvedQuality, 'low');
 });
 
-test('同一模拟线路：只预取地址，把取流等待移到曲终前，不提前加载音频', async () => {
-    for (const enabled of [false, true]) {
-        const { player, media, clock, trace, history } = trackPlayer({
-            prefetchNextAddress: enabled,
-            provider: ({ quality, musicItem }) => {
-                const source = { url: `https://fixture.invalid/${musicItem.id}`, quality };
-                return musicItem.id === '2' ? clock.after(600, source) : Promise.resolve(source);
-            },
-        });
-        const first = player.playIndex(0);
-        await clock.advance(100);
-        media.go();
-        await first;
+test('同一模拟线路：默认自动预取下一首地址，把取流等待移到曲终前，不提前加载音频', async () => {
+    const { player, media, clock, trace, history } = trackPlayer({
+        provider: ({ quality, musicItem }) => {
+            const source = { url: `https://fixture.invalid/${musicItem.id}`, quality };
+            return musicItem.id === '2' ? clock.after(600, source) : Promise.resolve(source);
+        },
+    });
+    const first = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await first;
 
-        media.emit('timeUpdate', { currentTime: 115, duration: 120 });
-        await clock.advance(800);
-        assert.equal(
-            trace.filter(([event, , id]) => event === 'resolve' && id === '2').length,
-            enabled ? 1 : 0,
-        );
-        assert.match(media.source.url, /\/1$/);
-        assert.deepEqual(history, ['1']);
+    media.emit('timeUpdate', { currentTime: 115, duration: 120 });
+    await clock.advance(800);
+    assert.equal(trace.filter(([event, , id]) => event === 'resolve' && id === '2').length, 1);
+    assert.match(media.source.url, /\/1$/);
+    assert.deepEqual(history, ['1']);
 
-        await clock.advance(1_000);
-        media.emit('ended');
-        await clock.advance(enabled ? 1_100 : 1_700);
-        media.go();
-        await flush();
-        const [, settled] = trace.find(
-            ([event, details]) => event === 'track-playing' && details.autoAdvanceMs !== undefined,
-        );
-        assert.equal(settled.prefetchedAddress, enabled);
-        assert.equal(settled.autoAdvanceMs, enabled ? 100 : 700);
-        assert.equal(trace.filter(([event, , id]) => event === 'resolve' && id === '2').length, 1);
-        assert.deepEqual(history, ['1', '2']);
-    }
+    await clock.advance(1_000);
+    media.emit('ended');
+    await clock.advance(1_100);
+    media.go();
+    await flush();
+    const [, settled] = trace.find(
+        ([event, details]) => event === 'track-playing' && details.autoAdvanceMs !== undefined,
+    );
+    assert.equal(settled.prefetchedAddress, true);
+    assert.equal(settled.autoAdvanceMs, 100);
+    assert.equal(trace.filter(([event, , id]) => event === 'resolve' && id === '2').length, 1);
+    assert.deepEqual(history, ['1', '2']);
 });
 
 test('暂停取消正在预取的地址，迟到结果不会覆盖手动选择', async () => {
     let cancelled = false;
     const { player, media, clock, history, trace } = trackPlayer({
         tracks: 3,
-        prefetchNextAddress: true,
         provider: ({ quality, musicItem, signal }) => {
             const source = { url: `https://fixture.invalid/${musicItem.id}`, quality };
             if (musicItem.id !== '2') return Promise.resolve(source);

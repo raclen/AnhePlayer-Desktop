@@ -700,8 +700,6 @@
             "double_click_desc": "双击音乐列表中歌曲时的行为",
             "add_to_queue": "添加到播放队列",
             "replace_queue": "替换播放队列",
-            "prefetch_next_label": "提前取下一首地址（实验）",
-            "prefetch_next_desc": "歌曲快结束时尝试解析下一首洛雪歌曲的地址，不预下载音频；失败后仍按常规方式播放。",
             "pause": "暂停播放",
             "output_device_label": "音频输出设备",
             "output_device_desc": "选择当前播放输出",

@@ -199,7 +199,9 @@ jobs:
             updater-password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
     publish:
-        if: github.repository == 'raclen/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        # Windows 必选，Linux/macOS 可选：只要 Windows 构建成功就继续生成清单并上传草稿 Release，
+        # 不因 macOS/Linux runner 排队取消或构建失败而阻断整轮 Windows 发布。
+        if: always() && github.repository == 'raclen/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build-tauri.result == 'success'
         needs: [build-tauri, build-linux-macos]
         permissions:
             contents: write
@@ -226,9 +228,11 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
+                  shopt -s nullglob
                   test "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft)" = true
                   source_archive=desktop-release-assets/AnhePlayer-WMA-Source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
                   test -s "$source_archive"
-                  gh release upload "$GITHUB_REF_NAME" latest.json desktop-release-assets/AnhePlayer-Preview-*/* "$source_archive" --clobber
+                  preview_assets=(desktop-release-assets/AnhePlayer-Preview-*/*)
+                  gh release upload "$GITHUB_REF_NAME" latest.json "${preview_assets[@]}" "$source_archive" --clobber
                   node scripts/gen-release-notes.mjs
                   gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md

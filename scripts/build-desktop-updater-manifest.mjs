@@ -53,14 +53,28 @@ function signedAsset(group, suffix) {
     return { fileName: path.basename(file), signature };
 }
 
-// macOS 更新器使用 .app.tar.gz，不使用用户手动安装的 .dmg。
-assert.ok(find(path.join(artifactDir, mac), `_${version}_aarch64.dmg`));
 const assets = {
     nsis: signedAsset(windows, `_${version}_x64-setup.exe`),
     msi: signedAsset(windows, `_${version}_x64_en-US.msi`),
-    deb: signedAsset(linux, `_${version}_amd64.deb`),
-    app: signedAsset(mac, '.app.tar.gz'),
 };
+const includedPlatforms = ['windows'];
+
+if (fs.existsSync(path.join(artifactDir, linux))) {
+    assets.deb = signedAsset(linux, `_${version}_amd64.deb`);
+    includedPlatforms.push('linux');
+} else {
+    console.warn(`未找到 Linux 产物目录（${linux}），跳过 Linux 更新清单条目`);
+}
+
+if (fs.existsSync(path.join(artifactDir, mac))) {
+    // macOS 更新器使用 .app.tar.gz，不使用用户手动安装的 .dmg；目录存在时仍须校验两者齐全。
+    assert.ok(find(path.join(artifactDir, mac), `_${version}_aarch64.dmg`));
+    assets.app = signedAsset(mac, '.app.tar.gz');
+    includedPlatforms.push('macos');
+} else {
+    console.warn(`未找到 macOS 产物目录（${mac}），跳过 macOS 更新清单条目`);
+}
+
 const { latest, legacy } = buildTransitionManifests({
     version,
     notes: changeLog.join('\n'),
@@ -71,5 +85,5 @@ const { latest, legacy } = buildTransitionManifests({
 fs.writeFileSync('latest.json', renderUpdaterManifest(latest));
 fs.writeFileSync('latest-legacy.json', renderUpdaterManifest(legacy));
 console.log(
-    `更新清单已生成：latest.json -> ${mainRepository}，latest-legacy.json -> ${LEGACY_REPOSITORY}`,
+    `更新清单已生成（平台：${includedPlatforms.join(', ')}）：latest.json -> ${mainRepository}，latest-legacy.json -> ${LEGACY_REPOSITORY}`,
 );

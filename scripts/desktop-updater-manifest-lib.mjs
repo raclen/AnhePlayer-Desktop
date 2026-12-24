@@ -21,6 +21,9 @@ export const UPDATER_PLATFORM_ASSETS = Object.freeze({
     'darwin-aarch64-app': 'app',
 });
 
+// Windows 产物必选；Linux / macOS 产物可选，缺失时跳过对应平台条目。
+export const REQUIRED_UPDATER_ASSET_KEYS = Object.freeze(['nsis', 'msi']);
+
 const requireNonEmptyString = (value, label) => {
     if (typeof value !== 'string' || value.length === 0) {
         throw new Error(`${label} 必须是非空字符串`);
@@ -68,7 +71,10 @@ export function buildUpdaterManifest({ version, notes, pubDate, repository, asse
     for (const [target, assetKey] of Object.entries(UPDATER_PLATFORM_ASSETS)) {
         const asset = assets?.[assetKey];
         if (!asset) {
-            throw new Error(`缺少 ${assetKey} 更新产物`);
+            if (REQUIRED_UPDATER_ASSET_KEYS.includes(assetKey)) {
+                throw new Error(`缺少 ${assetKey} 更新产物`);
+            }
+            continue;
         }
         requireNonEmptyString(asset.fileName, `${assetKey} 安装包文件名`);
         requireNonEmptyString(asset.signature, `${assetKey} 签名`);

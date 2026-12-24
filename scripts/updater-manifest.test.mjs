@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
     LEGACY_REPOSITORY,
     MAIN_REPOSITORY,
+    REQUIRED_UPDATER_ASSET_KEYS,
     SUPPORTED_REPOSITORIES,
     UPDATER_PLATFORM_ASSETS,
     buildTransitionManifests,
@@ -279,13 +280,17 @@ test('标签构建与公开仅允许新库，旧库只允许手动验证构建',
         `github.repository == '${MAIN_REPOSITORY}' && github.event_name == 'push' && ` +
         "startsWith(github.ref, 'refs/tags/v')";
     assert.equal(condition('build-linux-macos'), releaseCondition);
-    assert.equal(condition('publish'), releaseCondition);
+    assert.equal(
+        condition('publish'),
+        `always() && ${releaseCondition} && needs.build-tauri.result == 'success'`,
+    );
     assert.ok(workflow.includes('path: latest-legacy.json'));
     assert.ok(workflow.includes('releaseDraft: true'));
     assert.ok(!workflow.includes('--draft=false'));
 });
 
-test('缺少签名产物时给出明确错误', () => {
+test('Windows 必选，Linux/macOS 缺失时生成仅含可用平台的清单', () => {
+    assert.deepEqual(REQUIRED_UPDATER_ASSET_KEYS, ['nsis', 'msi']);
     assert.throws(
         () =>
             buildUpdaterManifest({
@@ -293,8 +298,62 @@ test('缺少签名产物时给出明确错误', () => {
                 notes,
                 pubDate,
                 repository: MAIN_REPOSITORY,
-                assets: { ...assets, app: undefined },
+                assets: { ...assets, nsis: undefined },
             }),
-        /缺少 app 更新产物/,
+        /缺少 nsis 更新产物/,
+    );
+    assert.throws(
+        () =>
+            buildUpdaterManifest({
+                version,
+                notes,
+                pubDate,
+                repository: MAIN_REPOSITORY,
+                assets: { ...assets, msi: undefined },
+            }),
+        /缺少 msi 更新产物/,
+    );
+
+    // 仅 macOS 缺失：保留 Windows + Linux
+    const withoutMac = buildUpdaterManifest({
+        version,
+        notes,
+        pubDate,
+        repository: MAIN_REPOSITORY,
+        assets: { nsis: assets.nsis, msi: assets.msi, deb: assets.deb },
+    });
+    assert.deepEqual(Object.keys(withoutMac.platforms), [
+        'windows-x86_64',
+        'windows-x86_64-nsis',
+        'windows-x86_64-msi',
+        'linux-x86_64',
+        'linux-x86_64-deb',
+    ]);
+
+    // Linux 与 macOS 均缺失：仅保留 Windows
+    const windowsOnly = buildUpdaterManifest({
+        version,
+        notes,
+        pubDate,
+        repository: MAIN_REPOSITORY,
+        assets: { nsis: assets.nsis, msi: assets.msi },
+    });
+    assert.deepEqual(Object.keys(windowsOnly.platforms), [
+        'windows-x86_64',
+        'windows-x86_64-nsis',
+        'windows-x86_64-msi',
+    ]);
+
+    // 可选平台传了不完整对象时依然拒绝
+    assert.throws(
+        () =>
+            buildUpdaterManifest({
+                version,
+                notes,
+                pubDate,
+                repository: MAIN_REPOSITORY,
+                assets: { ...assets, app: { fileName: 'AnhePlayer.app.tar.gz', signature: '' } },
+            }),
+        /app 签名 必须是非空字符串/,
     );
 });

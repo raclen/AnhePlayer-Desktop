@@ -10,6 +10,7 @@
 // 基础组件: ui/Drawer (提供面板框架、动画、遮罩、键盘关闭)
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useAtomValue } from 'jotai/react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
@@ -23,9 +24,10 @@ import {
     type DragEndEvent,
     type DragStartEvent,
 } from '@dnd-kit/core';
-import { SortableContext, useSortable } from '@dnd-kit/sortable';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
-import { X, Play, ListMusic, LocateFixed, Search } from 'lucide-react';
+import { GripVertical, X, Play, ListMusic, LocateFixed, Search } from 'lucide-react';
 import { cn } from '@common/cn';
 import { getPlatformLabel } from '@common/platformLabel';
 import { isSameMedia } from '@common/mediaKey';
@@ -58,6 +60,7 @@ import { PLAY_QUEUE_SHEET_ID } from '@infra/musicSheet/common/constant';
 const ITEM_HEIGHT = 48;
 const DND_MODIFIERS = [restrictToVerticalAxis];
 const DRAG_OVERLAY_Z_INDEX = 1300;
+const noAnimateLayoutChanges = () => false;
 
 // ────────────────────────────────────────────────────────────────────────────
 // QueueItemRow (memoized)
@@ -83,21 +86,20 @@ const QueueItemRow = React.memo(function QueueItemRow({
     onContextMenu,
 }: QueueItemRowProps) {
     const { t } = useTranslation();
-    const {
-        attributes,
-        listeners,
-        setNodeRef,
-        isDragging,
-        isOver,
-        activeIndex,
-        index: sortableIndex,
-    } = useSortable({
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
         id: String(index),
         disabled: !isDragEnabled,
+        animateLayoutChanges: noAnimateLayoutChanges,
     });
 
-    const dropPosition =
-        isOver && !isDragging ? (activeIndex < sortableIndex ? 'below' : 'above') : null;
+    const rowStyle = useMemo<React.CSSProperties>(
+        () => ({
+            height: ITEM_HEIGHT,
+            transform: CSS.Translate.toString(transform),
+            transition,
+        }),
+        [transform, transition],
+    );
 
     const handleDoubleClick = useCallback(() => onPlay(index, item), [onPlay, index, item]);
 
@@ -146,10 +148,8 @@ const QueueItemRow = React.memo(function QueueItemRow({
                 'l-queue-drawer__item',
                 isActive && 'is-active',
                 isDragging && 'is-dragging',
-                dropPosition === 'above' && 'is-drop-above',
-                dropPosition === 'below' && 'is-drop-below',
             )}
-            style={{ height: ITEM_HEIGHT }}
+            style={rowStyle}
             onDoubleClick={handleDoubleClick}
             onContextMenu={handleContextMenu}
             onKeyDown={handleKeyDown}
@@ -463,7 +463,7 @@ function QueueBrowser({ fullscreenMode }: { fullscreenMode: boolean }) {
                     onDragEnd={handleDragEnd}
                     onDragCancel={handleDragCancel}
                 >
-                    <SortableContext items={sortableIds}>
+                    <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
                         <Virtuoso
                             ref={listRef}
                             data={entries}
@@ -476,29 +476,49 @@ function QueueBrowser({ fullscreenMode }: { fullscreenMode: boolean }) {
                             computeItemKey={queueItemKey}
                             itemContent={itemContent}
                             components={virtuosoComponents}
-                            className="l-queue-drawer__list"
+                            className={cn(
+                                'l-queue-drawer__list',
+                                activeDragIndex !== null && 'is-sorting',
+                            )}
                             role="listbox"
                             aria-label={t('playback.queue_list_label')}
                         />
                     </SortableContext>
-                    <DragOverlay dropAnimation={null} zIndex={DRAG_OVERLAY_Z_INDEX}>
-                        {activeDragItem && (
-                            <div
-                                className={cn(
-                                    'l-queue-drawer__drag-overlay',
-                                    fullscreenMode && 'l-queue-drawer__drag-overlay--fullscreen',
-                                )}
-                                data-click-outside-ignore
-                            >
-                                <div className="l-queue-drawer__item-title">
-                                    {activeDragItem.title}
+                    {createPortal(
+                        <DragOverlay dropAnimation={null} zIndex={DRAG_OVERLAY_Z_INDEX}>
+                            {activeDragItem && (
+                                <div
+                                    className={cn(
+                                        'l-queue-drawer__drag-overlay',
+                                        activeDragIndex === activeIndex && 'is-active',
+                                        fullscreenMode &&
+                                            'l-queue-drawer__drag-overlay--fullscreen',
+                                    )}
+                                    data-click-outside-ignore
+                                >
+                                    <div className="l-queue-drawer__drag-grip">
+                                        <GripVertical size={14} aria-hidden />
+                                    </div>
+                                    <div className="l-queue-drawer__item-info">
+                                        <div className="l-queue-drawer__item-title">
+                                            {activeDragItem.title}
+                                        </div>
+                                        <div className="l-queue-drawer__item-meta">
+                                            <span className="l-queue-drawer__item-artist">
+                                                {activeDragItem.artist}
+                                            </span>
+                                            <span className="l-queue-drawer__item-source">
+                                                {isRadioMedia(activeDragItem)
+                                                    ? t('radio.live')
+                                                    : getPlatformLabel(activeDragItem.platform)}
+                                            </span>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div className="l-queue-drawer__item-artist">
-                                    {activeDragItem.artist}
-                                </div>
-                            </div>
-                        )}
-                    </DragOverlay>
+                            )}
+                        </DragOverlay>,
+                        document.body,
+                    )}
                 </DndContext>
             )}
         </>

@@ -199,6 +199,32 @@
 .l-queue-drawer__list {
     flex: 1;
     overflow-y: auto;
+
+    // 拖拽排序期间：禁止选中文字、锁住 grabbing 光标、避免经过行闪烁 hover 态
+    &.is-sorting {
+        user-select: none;
+        cursor: grabbing;
+
+        .l-queue-drawer__item {
+            cursor: grabbing;
+        }
+
+        .l-queue-drawer__item:not(.is-active):hover {
+            background: transparent;
+        }
+
+        .l-queue-drawer__item:hover .l-queue-drawer__item-remove {
+            opacity: 0;
+        }
+
+        .l-queue-drawer__item:not(.is-active):hover .l-queue-drawer__item-num {
+            display: inline;
+        }
+
+        .l-queue-drawer__item:not(.is-active):hover .l-queue-drawer__item-play {
+            display: none;
+        }
+    }
 }
 
 // Virtuoso 自定义 List 容器内边距
@@ -247,40 +273,54 @@
         opacity: 1;
     }
 
-    // ── 拖拽排序状态（与 SongTable 视觉一致） ──
+    // ── 拖拽排序原位占位槽（隐藏内部内容，避免原歌重影干扰） ──
     &.is-dragging {
-        opacity: var(--opacity-ambient);
-    }
+        background: color-mix(in srgb, var(--color-fill-brand) 8%, transparent);
+        border: 1px dashed color-mix(in srgb, var(--color-fill-brand) 55%, transparent);
 
-    &.is-drop-above {
-        box-shadow: inset 0 var(--space-0-5) 0 0 var(--color-fill-brand);
-    }
-
-    &.is-drop-below {
-        box-shadow: inset 0 calc(-1 * var(--space-0-5)) 0 0 var(--color-fill-brand);
+        > * {
+            opacity: 0;
+        }
     }
 }
 
-// ── Drag overlay ──
+// ── Drag overlay（Portal 至 body 顶层，彻底脱离抽屉裁切与包含块） ──
 .l-queue-drawer__drag-overlay {
     display: flex;
-    flex-direction: column;
-    justify-content: center;
-    height: 48px; // 与 ITEM_HEIGHT 对齐
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 100%;
     padding: 0 var(--space-3);
-    border: 1px solid var(--color-border-focus);
+    border: 1px solid color-mix(in srgb, var(--color-fill-brand) 60%, var(--color-border-focus));
     border-radius: var(--radius-control);
-    background: var(--color-bg-drawer);
-    box-shadow: var(--shadow-md);
+    background: var(--color-bg-popover);
+    box-shadow: var(--shadow-lg);
+    transform: scale(1.02);
     cursor: grabbing;
     pointer-events: none;
 
-    &--fullscreen {
-        --color-bg-drawer: rgba(24, 24, 27, 0.92);
-        --color-border-focus: rgba(255, 255, 255, 0.2);
-        --color-text-primary: rgb(255, 255, 255);
-        --color-text-placeholder: rgba(255, 255, 255, 0.5);
+    &.is-active {
+        border-color: var(--color-fill-brand);
     }
+
+    &--fullscreen {
+        --color-bg-popover: rgb(32, 32, 36);
+        --color-border-focus: rgba(255, 255, 255, 0.24);
+        --color-border-default: rgba(255, 255, 255, 0.12);
+        --color-text-primary: rgb(255, 255, 255);
+        --color-text-placeholder: rgba(255, 255, 255, 0.65);
+        --color-text-disabled: rgba(255, 255, 255, 0.45);
+    }
+}
+
+.l-queue-drawer__drag-grip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    flex-shrink: 0;
+    color: var(--color-fill-brand);
 }
 
 // ── Active indicator bar ──

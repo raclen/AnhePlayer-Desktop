@@ -634,6 +634,13 @@ class TrackPlayer {
         this.playQueue.addNext(items);
     }
 
+    /** 拖拽重排播放队列顺序 */
+    reorderQueue(fromIndex: number, toIndex: number): void {
+        if (this.playQueue.reorder(fromIndex, toIndex)) {
+            this.cancelNextAddress();
+        }
+    }
+
     /** 从队列中移除歌曲。若移除了当前正在播放的曲目，自动切到下一首或清空 */
     async removeMusic(targets: IMedia.IMediaBase | IMedia.IMediaBase[]): Promise<void> {
         const currentMusic = this.playQueue.getCurrentMusic();

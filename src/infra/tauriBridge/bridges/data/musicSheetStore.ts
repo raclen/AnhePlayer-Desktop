@@ -1060,6 +1060,20 @@ class MusicSheetStore {
         this.save();
     }
 
+    public async playQueueReorder(orderedKeys: IMedia.IMediaBase[]): Promise<void> {
+        const data = await this.init();
+        const orderIndex = new Map<string, number>();
+        for (let i = 0; i < orderedKeys.length; i++) {
+            orderIndex.set(relKeyOf('', orderedKeys[i].platform, String(orderedKeys[i].id)), i);
+        }
+        for (const rel of data.relations) {
+            if (rel.sheetId !== PLAY_QUEUE_SHEET_ID) continue;
+            const idx = orderIndex.get(relKeyOf('', rel.platform, rel.musicId));
+            if (idx !== undefined) rel.sortOrder = idx;
+        }
+        this.save();
+    }
+
     // ─── 内部 API（供 downloadStore / backupStore 消费，不对外暴露） ───
 
     /** 下载完成 → upsert 到 __downloaded__（internal 事件） */

@@ -13,6 +13,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { useAtomValue } from 'jotai/react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
+import {
+    DndContext,
+    DragOverlay,
+    PointerSensor,
+    closestCenter,
+    useSensor,
+    useSensors,
+    type DragEndEvent,
+    type DragStartEvent,
+} from '@dnd-kit/core';
+import { SortableContext, useSortable } from '@dnd-kit/sortable';
+import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import { X, Play, ListMusic, LocateFixed, Search } from 'lucide-react';
 import { cn } from '@common/cn';
 import { getPlatformLabel } from '@common/platformLabel';
@@ -44,6 +56,8 @@ import { PLAY_QUEUE_SHEET_ID } from '@infra/musicSheet/common/constant';
 // ────────────────────────────────────────────────────────────────────────────
 
 const ITEM_HEIGHT = 48;
+const DND_MODIFIERS = [restrictToVerticalAxis];
+const DRAG_OVERLAY_Z_INDEX = 1300;
 
 // ────────────────────────────────────────────────────────────────────────────
 // QueueItemRow (memoized)
@@ -53,6 +67,7 @@ interface QueueItemRowProps {
     item: IMusicItemSlim;
     index: number;
     isActive: boolean;
+    isDragEnabled: boolean;
     onPlay: (index: number, item: IMusicItemSlim) => void;
     onRemove: (item: IMusicItemSlim) => void;
     onContextMenu: (item: IMusicItemSlim, e: React.MouseEvent) => void;
@@ -62,11 +77,28 @@ const QueueItemRow = React.memo(function QueueItemRow({
     item,
     index,
     isActive,
+    isDragEnabled,
     onPlay,
     onRemove,
     onContextMenu,
 }: QueueItemRowProps) {
     const { t } = useTranslation();
+    const {
+        attributes,
+        listeners,
+        setNodeRef,
+        isDragging,
+        isOver,
+        activeIndex,
+        index: sortableIndex,
+    } = useSortable({
+        id: String(index),
+        disabled: !isDragEnabled,
+    });
+
+    const dropPosition =
+        isOver && !isDragging ? (activeIndex < sortableIndex ? 'below' : 'above') : null;
+
     const handleDoubleClick = useCallback(() => onPlay(index, item), [onPlay, index, item]);
 
     const handleContextMenu = useCallback(
@@ -85,6 +117,11 @@ const QueueItemRow = React.memo(function QueueItemRow({
         [onRemove, item],
     );
 
+    // 阻止右侧操作按钮按下时冒泡触发行拖拽
+    const handleActionsPointerDown = useCallback((e: React.PointerEvent) => {
+        e.stopPropagation();
+    }, []);
+
     const handleKeyDown = useCallback(
         (e: React.KeyboardEvent) => {
             if (e.target !== e.currentTarget) return;
@@ -102,7 +139,16 @@ const QueueItemRow = React.memo(function QueueItemRow({
 
     return (
         <div
-            className={cn('l-queue-drawer__item', isActive && 'is-active')}
+            ref={setNodeRef}
+            {...attributes}
+            {...listeners}
+            className={cn(
+                'l-queue-drawer__item',
+                isActive && 'is-active',
+                isDragging && 'is-dragging',
+                dropPosition === 'above' && 'is-drop-above',
+                dropPosition === 'below' && 'is-drop-below',
+            )}
             style={{ height: ITEM_HEIGHT }}
             onDoubleClick={handleDoubleClick}
             onContextMenu={handleContextMenu}
@@ -142,7 +188,7 @@ const QueueItemRow = React.memo(function QueueItemRow({
             </div>
 
             {/* Actions: favorite / download / remove */}
-            <div className="l-queue-drawer__item-actions">
+            <div className="l-queue-drawer__item-actions" onPointerDown={handleActionsPointerDown}>
                 <FavoriteButton
                     musicItem={item}
                     size="sm"
@@ -212,23 +258,56 @@ export default function QueueDrawer() {
             closeOnClickOutside
             className={cn('l-queue-drawer', fullscreenMode && 'l-queue-drawer--fullscreen')}
         >
-            <QueueBrowser />
+            <QueueBrowser fullscreenMode={fullscreenMode} />
         </Drawer>
     );
 }
 
-function QueueBrowser() {
+function QueueBrowser({ fullscreenMode }: { fullscreenMode: boolean }) {
     const { t } = useTranslation();
     const queue = useMusicQueue();
     const currentIndex = useCurrentQueueIndex();
     const currentMusic = useCurrentMusic();
     const [query, setQuery] = useState('');
     const [scrollRequest, setScrollRequest] = useState<{ locate: boolean } | null>(null);
+    const [activeDragIndex, setActiveDragIndex] = useState<number | null>(null);
     const listRef = useRef<VirtuosoHandle>(null);
 
     const activeIndex = isSameMedia(queue[currentIndex], currentMusic) ? currentIndex : -1;
     const filter = query.normalize('NFKC').trim();
     const entries = useMemo(() => filterQueueEntries(queue, filter), [queue, filter]);
+    const canDragSort = !filter && queue.length > 1;
+
+    // ── DnD ──
+    const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+    const sortableIds = useMemo(
+        () => (canDragSort ? entries.map((entry) => String(entry.index)) : []),
+        [canDragSort, entries],
+    );
+
+    const handleDragStart = useCallback((event: DragStartEvent) => {
+        const index = Number(event.active.id);
+        setActiveDragIndex(Number.isInteger(index) ? index : null);
+    }, []);
+
+    const handleDragEnd = useCallback((event: DragEndEvent) => {
+        setActiveDragIndex(null);
+        const { active, over } = event;
+        if (!over || active.id === over.id) return;
+
+        const fromIndex = Number(active.id);
+        const toIndex = Number(over.id);
+        if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)) return;
+
+        trackPlayer.reorderQueue(fromIndex, toIndex);
+    }, []);
+
+    const handleDragCancel = useCallback(() => {
+        setActiveDragIndex(null);
+    }, []);
+
+    const activeDragItem =
+        canDragSort && activeDragIndex !== null ? (queue[activeDragIndex] ?? null) : null;
 
     useEffect(() => {
         if (!scrollRequest) return;
@@ -278,12 +357,13 @@ function QueueBrowser() {
                 item={item}
                 index={index}
                 isActive={index === activeIndex}
+                isDragEnabled={canDragSort}
                 onPlay={handlePlay}
                 onRemove={handleRemove}
                 onContextMenu={handleContextMenu}
             />
         ),
-        [activeIndex, handlePlay, handleRemove, handleContextMenu],
+        [activeIndex, canDragSort, handlePlay, handleRemove, handleContextMenu],
     );
 
     return (
@@ -375,20 +455,51 @@ function QueueBrowser() {
                     </div>
                 </div>
             ) : (
-                <Virtuoso
-                    ref={listRef}
-                    data={entries}
-                    initialTopMostItemIndex={
-                        !filter && activeIndex >= 0 ? { index: activeIndex, align: 'center' } : 0
-                    }
-                    fixedItemHeight={ITEM_HEIGHT}
-                    computeItemKey={queueItemKey}
-                    itemContent={itemContent}
-                    components={virtuosoComponents}
-                    className="l-queue-drawer__list"
-                    role="listbox"
-                    aria-label={t('playback.queue_list_label')}
-                />
+                <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    modifiers={DND_MODIFIERS}
+                    onDragStart={handleDragStart}
+                    onDragEnd={handleDragEnd}
+                    onDragCancel={handleDragCancel}
+                >
+                    <SortableContext items={sortableIds}>
+                        <Virtuoso
+                            ref={listRef}
+                            data={entries}
+                            initialTopMostItemIndex={
+                                !filter && activeIndex >= 0
+                                    ? { index: activeIndex, align: 'center' }
+                                    : 0
+                            }
+                            fixedItemHeight={ITEM_HEIGHT}
+                            computeItemKey={queueItemKey}
+                            itemContent={itemContent}
+                            components={virtuosoComponents}
+                            className="l-queue-drawer__list"
+                            role="listbox"
+                            aria-label={t('playback.queue_list_label')}
+                        />
+                    </SortableContext>
+                    <DragOverlay dropAnimation={null} zIndex={DRAG_OVERLAY_Z_INDEX}>
+                        {activeDragItem && (
+                            <div
+                                className={cn(
+                                    'l-queue-drawer__drag-overlay',
+                                    fullscreenMode && 'l-queue-drawer__drag-overlay--fullscreen',
+                                )}
+                                data-click-outside-ignore
+                            >
+                                <div className="l-queue-drawer__item-title">
+                                    {activeDragItem.title}
+                                </div>
+                                <div className="l-queue-drawer__item-artist">
+                                    {activeDragItem.artist}
+                                </div>
+                            </div>
+                        )}
+                    </DragOverlay>
+                </DndContext>
             )}
         </>
     );

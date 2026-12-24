@@ -237,6 +237,40 @@ class PlayQueue {
         this.mutationQueue.enqueue(() => playQueueBridge.clear());
     }
 
+    /** 拖拽重排队列中单个条目的顺序，并同步修正 currentIndex 与持久化顺序 */
+    reorder(fromIndex: number, toIndex: number): boolean {
+        const len = this.slimList.length;
+        if (
+            fromIndex === toIndex ||
+            fromIndex < 0 ||
+            fromIndex >= len ||
+            toIndex < 0 ||
+            toIndex >= len
+        ) {
+            return false;
+        }
+
+        const next = [...this.slimList];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
+        this.slimList = next;
+        this.rebuildIndexMap();
+
+        if (this.currentIndex === fromIndex) {
+            this.currentIndex = toIndex;
+        } else if (fromIndex < this.currentIndex && toIndex >= this.currentIndex) {
+            this.currentIndex -= 1;
+        } else if (fromIndex > this.currentIndex && toIndex <= this.currentIndex) {
+            this.currentIndex += 1;
+        }
+
+        this.syncAtom();
+
+        const orderedKeys = next.map((item) => ({ platform: item.platform, id: item.id }));
+        this.mutationQueue.enqueue(() => playQueueBridge.reorder(orderedKeys));
+        return true;
+    }
+
     // ─── 导航 ───
 
     setCurrentIndex(index: number): void {

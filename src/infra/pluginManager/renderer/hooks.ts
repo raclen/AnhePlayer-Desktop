@@ -103,7 +103,9 @@ export function useSortedSupportedPluginsByPlatform(
 }
 
 /** 平台归一键：优先使用洛雪来源代码，避免「QQ 音乐」「QQ音乐」被当成两个平台。 */
-function pluginPlatformKey(plugin: IPlugin.IPluginDelegate): string {
+export function getPluginPlatformKey(
+    plugin: Pick<IPlugin.IPluginDelegate, 'lxSourceKey' | 'platform' | 'hash'>,
+): string {
     return (plugin.lxSourceKey || plugin.platform || plugin.hash)
         .trim()
         .toLowerCase()
@@ -120,7 +122,7 @@ export function dedupePluginsByPlatform(
 ): IPlugin.IPluginDelegate[] {
     const selected = new Map<string, IPlugin.IPluginDelegate>();
     for (const plugin of plugins) {
-        const key = pluginPlatformKey(plugin);
+        const key = getPluginPlatformKey(plugin);
         const current = selected.get(key);
         if (!current) {
             selected.set(key, plugin);

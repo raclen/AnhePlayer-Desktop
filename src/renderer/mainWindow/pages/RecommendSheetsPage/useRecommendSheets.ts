@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { RequestStatus } from '@common/constant';
 import pluginManager from '@infra/pluginManager/renderer';
-import type { RecommendSheetsSnapshot } from './navigationState';
+import { hasRestorableSheets, type RecommendSheetsSnapshot } from './navigationState';
 
 /**
  * useRecommendSheets — 获取推荐歌单列表 hook
@@ -10,21 +10,23 @@ import type { RecommendSheetsSnapshot } from './navigationState';
  */
 export function useRecommendSheets(
     pluginHash: string,
+    platformKey: string,
     tag: IMedia.IUnique | null,
     restoredSnapshot?: RecommendSheetsSnapshot,
 ) {
+    const initialRestorable = hasRestorableSheets(restoredSnapshot) ? restoredSnapshot : undefined;
     const [sheets, setSheets] = useState<IMusic.IMusicSheetItem[]>(
-        () => restoredSnapshot?.sheets ?? [],
+        () => initialRestorable?.sheets ?? [],
     );
     const [requestStatus, setRequestStatus] = useState<RequestStatus>(() =>
-        restoredSnapshot ? RequestStatus.Done : RequestStatus.Idle,
+        initialRestorable ? RequestStatus.Done : RequestStatus.Idle,
     );
-    const [isEnd, setIsEnd] = useState(restoredSnapshot?.isEnd ?? false);
+    const [isEnd, setIsEnd] = useState(initialRestorable?.isEnd ?? false);
 
-    const pageRef = useRef(restoredSnapshot?.page ?? 1);
+    const pageRef = useRef(initialRestorable?.page ?? 1);
     const pendingRef = useRef(false);
     const requestGenerationRef = useRef(0);
-    const restoredSnapshotRef = useRef(restoredSnapshot);
+    const restoredSnapshotRef = useRef(initialRestorable);
 
     const fetchPage = useCallback(
         async (fetchTag: IMedia.IUnique, page: number, isFirstPage: boolean) => {
@@ -67,12 +69,16 @@ export function useRecommendSheets(
         requestGenerationRef.current += 1;
         pendingRef.current = false;
         const restored = restoredSnapshotRef.current;
-        if (restored?.pluginHash !== pluginHash || restored.tag.id !== tag?.id) {
+        const matchesPlatform =
+            restored &&
+            (restored.pluginHash === pluginHash ||
+                (Boolean(platformKey) && restored.platformKey === platformKey));
+        if (!matchesPlatform || restored.tag.id !== tag?.id) {
             restoredSnapshotRef.current = undefined;
         }
 
         if (tag) {
-            if (restored?.pluginHash === pluginHash && restored.tag.id === tag.id) {
+            if (matchesPlatform && restored.tag.id === tag.id && hasRestorableSheets(restored)) {
                 setSheets(restored.sheets);
                 setIsEnd(restored.isEnd);
                 pageRef.current = restored.page;
@@ -89,7 +95,7 @@ export function useRecommendSheets(
             requestGenerationRef.current += 1;
             pendingRef.current = false;
         };
-    }, [tag?.id, pluginHash, fetchPage]);
+    }, [tag?.id, pluginHash, platformKey, fetchPage]);
 
     const loadMore = useCallback(() => {
         if (!tag || isEnd || pendingRef.current) return;

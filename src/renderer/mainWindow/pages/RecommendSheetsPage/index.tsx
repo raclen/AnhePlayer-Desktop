@@ -16,11 +16,18 @@ import { useState, useCallback, useMemo } from 'react';
 import { useLocation } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { getPlatformLabel } from '@common/platformLabel';
-import { useSortedSupportedPluginsByPlatform } from '@infra/pluginManager/renderer/hooks';
+import {
+    getPluginPlatformKey,
+    useSortedSupportedPluginsByPlatform,
+} from '@infra/pluginManager/renderer/hooks';
 import { PluginFeatureUnavailable } from '../../components/business/PluginFeatureUnavailable';
 import { TabBar } from '../../components/ui/TabBar';
 import { RecommendSheetsBody } from './RecommendSheetsBody';
-import { getRecommendSheetsSnapshot } from './navigationState';
+import {
+    getRecommendSheetsSnapshot,
+    matchesRecommendSheetsSnapshot,
+    resolveRecommendSheetsPlugin,
+} from './navigationState';
 import './index.scss';
 
 export default function RecommendSheetsPage() {
@@ -30,24 +37,16 @@ export default function RecommendSheetsPage() {
     const restoredSnapshot = getRecommendSheetsSnapshot(location.key);
     const [activeTab, setActiveTab] = useState({
         locationKey: location.key,
-        hash: restoredSnapshot?.pluginHash ?? '',
+        hash: '',
     });
-    const activeHash =
-        activeTab.locationKey === location.key
-            ? activeTab.hash
-            : (restoredSnapshot?.pluginHash ?? '');
-
-    const currentHash = useMemo(() => {
-        if (activeHash && availablePlugins.some((p) => p.hash === activeHash)) {
-            return activeHash;
-        }
-        return availablePlugins[0]?.hash ?? '';
-    }, [activeHash, availablePlugins]);
+    const selectedHash = activeTab.locationKey === location.key ? activeTab.hash : '';
 
     const currentPlugin = useMemo(
-        () => availablePlugins.find((p) => p.hash === currentHash),
-        [availablePlugins, currentHash],
+        () => resolveRecommendSheetsPlugin(availablePlugins, selectedHash, restoredSnapshot),
+        [availablePlugins, selectedHash, restoredSnapshot],
     );
+    const currentHash = currentPlugin?.hash ?? '';
+    const currentPlatformKey = currentPlugin ? getPluginPlatformKey(currentPlugin) : '';
 
     const tabItems = useMemo(
         () =>
@@ -87,8 +86,11 @@ export default function RecommendSheetsPage() {
                 key={`${location.key}:${currentHash}`}
                 pluginHash={currentHash}
                 platform={currentPlugin?.platform ?? ''}
+                platformKey={currentPlatformKey}
                 restoredSnapshot={
-                    restoredSnapshot?.pluginHash === currentHash ? restoredSnapshot : undefined
+                    matchesRecommendSheetsSnapshot(restoredSnapshot, currentPlugin)
+                        ? restoredSnapshot
+                        : undefined
                 }
             />
         </div>

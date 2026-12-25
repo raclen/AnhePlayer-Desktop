@@ -1,39 +1,50 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { RequestStatus } from '@common/constant';
 import pluginManager from '@infra/pluginManager/renderer';
+import { hasRestorableToplist, type ToplistSnapshot } from './navigationState';
 
-interface ITopListCache {
-    status: RequestStatus;
-    data: IMusic.IMusicSheetGroupItem[];
+const MAX_CACHE = 8;
+const topListsCache = new Map<string, IMusic.IMusicSheetGroupItem[]>();
+
+function setCachedTopLists(cacheKey: string, groups: IMusic.IMusicSheetGroupItem[]) {
+    if (!cacheKey) return;
+    topListsCache.delete(cacheKey);
+    topListsCache.set(cacheKey, groups);
+    if (topListsCache.size > MAX_CACHE) {
+        const oldestKey = topListsCache.keys().next().value;
+        if (oldestKey !== undefined) topListsCache.delete(oldestKey);
+    }
 }
 
 /**
  * useTopLists — 排行榜数据获取 hook
  *
- * 按插件 hash 缓存分组榜单数据，切换插件时复用已有数据，避免重复请求。
+ * 按平台归一键轻量缓存分组榜单数据，返回榜单页或切换页签时免重复请求。
  */
-export function useTopLists(pluginHash: string) {
-    const cacheRef = useRef<Record<string, ITopListCache>>({});
+export function useTopLists(
+    pluginHash: string,
+    platformKey = '',
+    restoredSnapshot?: ToplistSnapshot,
+) {
+    const cacheKey = platformKey || pluginHash;
+    const initialGroups = hasRestorableToplist(restoredSnapshot)
+        ? restoredSnapshot!.groups
+        : topListsCache.get(cacheKey);
 
-    const [status, setStatus] = useState<RequestStatus>(() => {
-        return cacheRef.current[pluginHash]?.status ?? RequestStatus.Idle;
-    });
-    const [data, setData] = useState<IMusic.IMusicSheetGroupItem[]>(() => {
-        return cacheRef.current[pluginHash]?.data ?? [];
-    });
+    const [status, setStatus] = useState<RequestStatus>(() =>
+        initialGroups ? RequestStatus.Done : RequestStatus.Idle,
+    );
+    const [data, setData] = useState<IMusic.IMusicSheetGroupItem[]>(() => initialGroups ?? []);
 
-    const fetch = useCallback(async () => {
-        const cached = cacheRef.current[pluginHash];
-        // 已有数据或正在加载中，不重复请求
-        if (cached?.data?.length || cached?.status === RequestStatus.Pending) {
-            setStatus(cached.status);
-            setData(cached.data);
-            return;
-        }
+    const requestGenerationRef = useRef(0);
+
+    const fetchTopLists = useCallback(async () => {
+        if (!pluginHash) return;
+        const generation = requestGenerationRef.current + 1;
+        requestGenerationRef.current = generation;
 
         setStatus(RequestStatus.Pending);
         setData([]);
-        cacheRef.current[pluginHash] = { status: RequestStatus.Pending, data: [] };
 
         try {
             const result = await pluginManager.callPluginMethod({
@@ -41,34 +52,43 @@ export function useTopLists(pluginHash: string) {
                 method: 'getTopLists',
                 args: [],
             });
+            if (generation !== requestGenerationRef.current) return;
+
             const groupData = result ?? [];
-            cacheRef.current[pluginHash] = { status: RequestStatus.Done, data: groupData };
+            if (groupData.length > 0) {
+                setCachedTopLists(cacheKey, groupData);
+            }
             setStatus(RequestStatus.Done);
             setData(groupData);
         } catch {
-            cacheRef.current[pluginHash] = { status: RequestStatus.Error, data: [] };
+            if (generation !== requestGenerationRef.current) return;
             setStatus(RequestStatus.Error);
             setData([]);
         }
-    }, [pluginHash]);
+    }, [pluginHash, cacheKey]);
+
+    useEffect(() => {
+        const hit = hasRestorableToplist(restoredSnapshot)
+            ? restoredSnapshot!.groups
+            : topListsCache.get(cacheKey);
+        if (hit && hit.length > 0) {
+            setCachedTopLists(cacheKey, hit);
+            setData(hit);
+            setStatus(RequestStatus.Done);
+            return;
+        }
+
+        fetchTopLists();
+
+        return () => {
+            requestGenerationRef.current += 1;
+        };
+    }, [pluginHash, cacheKey, restoredSnapshot, fetchTopLists]);
 
     const retry = useCallback(() => {
-        // 清除缓存后重试
-        delete cacheRef.current[pluginHash];
-        fetch();
-    }, [pluginHash, fetch]);
+        if (cacheKey) topListsCache.delete(cacheKey);
+        fetchTopLists();
+    }, [cacheKey, fetchTopLists]);
 
-    // 同步读取缓存（当 pluginHash 变化时）
-    const syncFromCache = useCallback(() => {
-        const cached = cacheRef.current[pluginHash];
-        if (cached) {
-            setStatus(cached.status);
-            setData(cached.data);
-        } else {
-            setStatus(RequestStatus.Idle);
-            setData([]);
-        }
-    }, [pluginHash]);
-
-    return { status, data, fetch, retry, syncFromCache };
+    return { status, data, retry };
 }

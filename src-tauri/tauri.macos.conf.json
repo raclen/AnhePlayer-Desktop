@@ -59,5 +59,10 @@
                 "shadow": false
             }
         ]
+    },
+    "bundle": {
+        "macOS": {
+            "minimumSystemVersion": "12.0"
+        }
     }
 }

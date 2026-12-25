@@ -156,6 +156,7 @@ pnpm tauri:dev
 | Windows x64         | `bash native/wma/build.sh windows-x64` | `bash native/wma/smoke.sh windows-x64` | MSVC x64 开发环境 + MSYS2 **MSYS** 的 `make` |
 | Linux amd64         | `bash native/wma/build.sh linux-x64`   | `bash native/wma/smoke.sh linux-x64`   | x64 C 编译器、`make`、`curl` 和 `xz`         |
 | macOS Apple Silicon | `bash native/wma/build.sh macos-arm64` | `bash native/wma/smoke.sh macos-arm64` | ARM 构建机与 Xcode 命令行工具                |
+| macOS Intel (x64)   | `bash native/wma/build.sh macos-x64`   | `bash native/wma/smoke.sh macos-x64`   | macOS 构建机与 Xcode 命令行工具              |
 
 Windows 先初始化 Visual Studio 的 x64 开发环境，再让 MSYS2 **MSYS** shell 继承该环境执行上述原生构建与冒烟命令。不要使用 MinGW shell，也不要让 GNU `link.exe` 覆盖 MSVC 链接器。Tauri / cargo 则回到已初始化 MSVC 环境的 PowerShell 执行：
 
@@ -170,7 +171,7 @@ Linux / macOS 同样先执行各自的原生构建与冒烟命令，再以 `ANHE
 
 项目通过 GitHub Actions 构建桌面安装包，验证与发版严格分开：
 
-- [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：仅在 `raclen/AnhePlayer-Desktop` 推送 `v*` 标签才构建 Windows x64、Linux amd64 与 macOS arm64 安装包及签名更新资产；CI 校验并上传完成后保留草稿 Release，核对安装包、签名与 `latest.json` 后再手动公开。旧库标签不再自动构建或发版。`workflow_dispatch` 只验证 Windows 原生构建与编译并上传 artifact，跳过安装包打包，不创建 tag 或 Release。
+- [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：仅在 `raclen/AnhePlayer-Desktop` 推送 `v*` 标签才构建 Windows x64、Linux amd64 与 macOS（Apple Silicon / Intel，macOS 12+）安装包及签名更新资产；CI 校验并上传完成后保留草稿 Release，核对安装包、签名与 `latest.json` 后再手动公开。旧库标签不再自动构建或发版。`workflow_dispatch` 只验证 Windows 原生构建与编译并上传 artifact，跳过安装包打包，不创建 tag 或 Release。
 - [`Linux & macOS Desktop Preview`](./.github/workflows/tauri-desktop-preview.yml)：可用 `workflow_dispatch` 验证 Linux / macOS 的 WMA 原生组件、预览安装包与启动冒烟，只上传 artifact，不发 Release；正式发版由上面的工作流调用，保留签名更新流程。
 - [`Desktop Check`](./.github/workflows/desktop-check.yml)：`main` 推送、面向 `main` 的 Pull Request 或手动执行时，验证 Windows WMA 组件及非 UI 回归、类型检查和 Rust 编译，不打包、不签名、不发版。
 

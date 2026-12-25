@@ -14,6 +14,7 @@ const EXTENSION_NAV_OPTIONS: { value: HiddenNavItem; labelKey: string }[] = [
     { value: RoutePaths.QqMusic, labelKey: 'settings.extensions.qq' },
     { value: RoutePaths.KugouMusic, labelKey: 'settings.extensions.kugou' },
     { value: RoutePaths.QishuiMusic, labelKey: 'settings.extensions.qishui' },
+    { value: RoutePaths.Subsonic, labelKey: 'subsonic.title' },
     { value: RoutePaths.NeteaseRecommend, labelKey: 'settings.extensions.netease' },
     { value: RoutePaths.Radio, labelKey: 'settings.extensions.radio' },
 ];
@@ -40,9 +41,11 @@ export function ExtensionSection() {
 
             appConfig.setConfig({
                 'customize.hiddenNavItems': next,
-                // 用户手动调整后视为已完成升级，避免下次启动再次自动补上 QQ / 汽水
+                // 用户手动调整后视为已完成升级，避免下次启动再次自动补上默认隐藏入口
                 'customize.hiddenNavDefaultsApplied': true,
+                'customize.hiddenKugouNavApplied': true,
                 'customize.hiddenQishuiNavApplied': true,
+                'customize.hiddenSubsonicNavApplied': true,
             });
         },
         [hiddenNavItems],

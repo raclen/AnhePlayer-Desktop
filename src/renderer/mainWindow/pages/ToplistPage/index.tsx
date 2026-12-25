@@ -12,31 +12,40 @@
  */
 
 import { useState, useCallback, useMemo } from 'react';
+import { useLocation } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { getPlatformLabel } from '@common/platformLabel';
-import { useSortedSupportedPluginsByPlatform } from '@infra/pluginManager/renderer/hooks';
+import {
+    getPluginPlatformKey,
+    useSortedSupportedPluginsByPlatform,
+} from '@infra/pluginManager/renderer/hooks';
 import { PluginFeatureUnavailable } from '../../components/business/PluginFeatureUnavailable';
 import { TabBar } from '../../components/ui/TabBar';
 import { ToplistBody } from './ToplistBody';
+import {
+    getToplistSnapshot,
+    matchesToplistSnapshot,
+    resolveToplistPlugin,
+} from './navigationState';
 import './index.scss';
 
 export default function ToplistPage() {
     const { t } = useTranslation();
     const availablePlugins = useSortedSupportedPluginsByPlatform('getTopLists');
-    const [activeHash, setActiveHash] = useState('');
-
-    // 确保 activeHash 有效
-    const currentHash = useMemo(() => {
-        if (activeHash && availablePlugins.some((p) => p.hash === activeHash)) {
-            return activeHash;
-        }
-        return availablePlugins[0]?.hash ?? '';
-    }, [activeHash, availablePlugins]);
+    const location = useLocation();
+    const restoredSnapshot = getToplistSnapshot(location.key);
+    const [activeTab, setActiveTab] = useState({
+        locationKey: location.key,
+        hash: '',
+    });
+    const selectedHash = activeTab.locationKey === location.key ? activeTab.hash : '';
 
     const currentPlugin = useMemo(
-        () => availablePlugins.find((p) => p.hash === currentHash),
-        [availablePlugins, currentHash],
+        () => resolveToplistPlugin(availablePlugins, selectedHash, restoredSnapshot),
+        [availablePlugins, selectedHash, restoredSnapshot],
     );
+    const currentHash = currentPlugin?.hash ?? '';
+    const currentPlatformKey = currentPlugin ? getPluginPlatformKey(currentPlugin) : '';
 
     const tabItems = useMemo(
         () =>
@@ -47,9 +56,12 @@ export default function ToplistPage() {
         [availablePlugins],
     );
 
-    const handleTabChange = useCallback((key: string) => {
-        setActiveHash(key);
-    }, []);
+    const handleTabChange = useCallback(
+        (key: string) => {
+            setActiveTab({ locationKey: location.key, hash: key });
+        },
+        [location.key],
+    );
 
     // 无插件支持此功能
     if (availablePlugins.length === 0) {
@@ -70,7 +82,17 @@ export default function ToplistPage() {
             </div>
 
             {currentPlugin && (
-                <ToplistBody pluginHash={currentHash} pluginPlatform={currentPlugin.platform} />
+                <ToplistBody
+                    key={`${location.key}:${currentHash}`}
+                    pluginHash={currentHash}
+                    pluginPlatform={currentPlugin.platform}
+                    platformKey={currentPlatformKey}
+                    restoredSnapshot={
+                        matchesToplistSnapshot(restoredSnapshot, currentPlugin)
+                            ? restoredSnapshot
+                            : undefined
+                    }
+                />
             )}
         </div>
     );

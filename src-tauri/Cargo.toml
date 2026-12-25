@@ -1,6 +1,6 @@
 [package]
 name = "anhe-player"
-version = "1.1.18"
+version = "1.1.19"
 description = "AnhePlayer Tauri v2 Core"
 authors = ["raclen"]
 edition = "2021"

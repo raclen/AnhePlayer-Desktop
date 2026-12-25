@@ -30,6 +30,7 @@ const signatures = {
     msi: 'bXNpLXNpZ25hdHVyZS10ZXh0K3NsYXNoLw==',
     deb: 'ZGViLXNpZ25hdHVyZS10ZXh0',
     app: 'YXBwLXNpZ25hdHVyZS10ZXh0',
+    appX64: 'YXBwLXg2NC1zaWduYXR1cmUtdGV4dA==',
 };
 
 const assets = {
@@ -37,6 +38,7 @@ const assets = {
     msi: { fileName: `AnhePlayer_${version}_x64_en-US.msi`, signature: signatures.msi },
     deb: { fileName: `AnhePlayer_${version}_amd64.deb`, signature: signatures.deb },
     app: { fileName: `AnhePlayer_${version}_aarch64.app.tar.gz`, signature: signatures.app },
+    appX64: { fileName: `AnhePlayer_${version}_x64.app.tar.gz`, signature: signatures.appX64 },
 };
 
 const build = (mainRepository = MAIN_REPOSITORY, assetOverrides = {}) =>
@@ -184,6 +186,8 @@ test('MSI/NSIS/Linux/macOS 平台键映射到对应签名产物', () => {
         ['linux-x86_64-deb', 'deb'],
         ['darwin-aarch64', 'app'],
         ['darwin-aarch64-app', 'app'],
+        ['darwin-x86_64', 'appX64'],
+        ['darwin-x86_64-app', 'appX64'],
     ];
     assert.deepEqual(Object.entries(UPDATER_PLATFORM_ASSETS), expected);
     assert.deepEqual(
@@ -202,6 +206,7 @@ test('MSI/NSIS/Linux/macOS 平台键映射到对应签名产物', () => {
     assert.ok(latest.platforms['windows-x86_64-msi'].url.endsWith('x64_en-US.msi'));
     assert.ok(latest.platforms['linux-x86_64-deb'].url.endsWith('amd64.deb'));
     assert.ok(latest.platforms['darwin-aarch64-app'].url.endsWith('aarch64.app.tar.gz'));
+    assert.ok(latest.platforms['darwin-x86_64-app'].url.endsWith('x64.app.tar.gz'));
 });
 
 test('签名文本原样进入两份清单', () => {

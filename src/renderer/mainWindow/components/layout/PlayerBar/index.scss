@@ -316,6 +316,7 @@
         gap: var(--space-2);
         min-height: 0;
         // 减去 1px 描边 × 2，避免内层滚动区把气泡撑出视口。
+        max-height: calc(100vh - var(--size-player-h) - var(--space-8) - 2px);
         max-height: calc(100dvh - var(--size-player-h) - var(--space-8) - 2px);
         padding: 10px;
         overflow-y: auto;

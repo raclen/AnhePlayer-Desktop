@@ -29,10 +29,14 @@ jobs:
                       target: x86_64-unknown-linux-gnu
                       wma-target: linux-x64
                       bundle: deb
-                    # 正式包与内测均使用 ARM runner，实际执行 macOS arm64 WMA 冒烟。
+                    # 正式包与内测均使用 ARM runner：arm64 原生构建，x86_64 交叉编译并经 Rosetta 冒烟。
                     - runner: macos-15
                       target: aarch64-apple-darwin
                       wma-target: macos-arm64
+                      bundle: dmg
+                    - runner: macos-15
+                      target: x86_64-apple-darwin
+                      wma-target: macos-x64
                       bundle: dmg
         runs-on: ${{ matrix.runner }}
         timeout-minutes: 45
@@ -47,6 +51,13 @@ jobs:
               run: |
                   sudo apt-get update
                   sudo apt-get install -y build-essential curl xz-utils libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+
+            - name: Ensure Rosetta 2 for macOS x86_64 smoke tests
+              if: runner.os == 'macOS' && matrix.target == 'x86_64-apple-darwin'
+              run: |
+                  if [ "$(uname -m)" = arm64 ] && [ ! -f /Library/Apple/usr/share/rosetta/rosetta ]; then
+                    softwareupdate --install-rosetta --agree-to-license
+                  fi
 
             - name: Build and smoke-test required WMA library
               env:
@@ -124,7 +135,13 @@ jobs:
                     trap 'hdiutil detach "$mount"' EXIT
                     app="$mount/AnhePlayer.app"
                     binary="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-                    test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
+                    expected_arch=$([ "$TARGET" = x86_64-apple-darwin ] && echo x86_64 || echo arm64)
+                    test "$(lipo -archs "$app/Contents/MacOS/$binary")" = "$expected_arch"
+                    test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = "12.0"
+                    if nm -u "$app/Contents/MacOS/$binary" | grep -q 'nw_proxy_config_'; then
+                      echo "::error::Binary must not hard-link macOS 14+ nw_proxy_config_* symbols"
+                      exit 1
+                    fi
                     codesign --verify --deep --strict "$app"
                     codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
                     for license in LICENSE.LGPL-3.0 LICENSE.GPL-3.0 NOTICE.md; do
@@ -148,9 +165,14 @@ jobs:
                       exit 1
                     fi
                     if [ "$RUNNER_OS" = macOS ]; then
-                      cp "$updater_package" desktop-installers/
+                      # Tauri 对所有 macOS 架构都生成同名 AnhePlayer.app.tar.gz，
+                      # 上传到同一 Release 前按架构区分文件名，避免互相覆盖（minisign 只校验文件内容）。
+                      arch_suffix=$([ "$TARGET" = x86_64-apple-darwin ] && echo x64 || echo aarch64)
+                      cp "$updater_package" "desktop-installers/AnhePlayer_${arch_suffix}.app.tar.gz"
+                      cp "${updater_package}.sig" "desktop-installers/AnhePlayer_${arch_suffix}.app.tar.gz.sig"
+                    else
+                      cp "${updater_package}.sig" desktop-installers/
                     fi
-                    cp "${updater_package}.sig" desktop-installers/
                   fi
 
             - uses: actions/upload-artifact@v4

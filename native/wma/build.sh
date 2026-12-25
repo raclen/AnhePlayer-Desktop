@@ -89,8 +89,8 @@ case "$target" in
     macos-*|ios-*)
         apple=1
         case "$target" in
-            macos-arm64) sdk=macosx; cpu=arm64; triple=arm64-apple-macos13.0 ;;
-            macos-x64) sdk=macosx; cpu=x86_64; triple=x86_64-apple-macos13.0 ;;
+            macos-arm64) sdk=macosx; cpu=arm64; triple=arm64-apple-macos12.0 ;;
+            macos-x64) sdk=macosx; cpu=x86_64; triple=x86_64-apple-macos12.0 ;;
             ios-arm64) sdk=iphoneos; cpu=arm64; triple=arm64-apple-ios16.0 ;;
             ios-simulator-arm64) sdk=iphonesimulator; cpu=arm64; triple=arm64-apple-ios16.0-simulator ;;
             ios-simulator-x64) sdk=iphonesimulator; cpu=x86_64; triple=x86_64-apple-ios16.0-simulator ;;

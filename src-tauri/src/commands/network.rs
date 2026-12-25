@@ -113,25 +113,81 @@ pub fn configure_webkit(
     settings: ProxySettings,
     navigate_to: Option<tauri::Url>,
 ) -> tauri::Result<()> {
-    use objc2::{msg_send, rc::Retained};
+    use objc2::{msg_send, rc::Retained, sel};
     use objc2_foundation::{NSArray, NSObject};
     use objc2_web_kit::WKWebView;
-    use std::ffi::{c_char, CString};
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::sync::OnceLock;
 
-    // objc2-web-kit 当前版未导出 Network.framework 的代理类型。
-    #[link(name = "Network", kind = "framework")]
+    // Network.framework 的代理 API（nw_proxy_config_*）与 WKWebsiteDataStore.proxyConfigurations
+    // 均从 macOS 14 起提供。这里通过 dlopen/dlsym 运行时解析符号，避免 macOS 12/13 启动时因
+    // 缺少动态符号直接崩溃；低版本 macOS 仅跳过 WKWebView 代理注入，原生客户端仍走应用内策略。
+    type NwEndpointCreateHost =
+        unsafe extern "C" fn(host: *const c_char, port: *const c_char) -> *mut NSObject;
+    type NwProxyConfigCreateHttpConnect =
+        unsafe extern "C" fn(endpoint: *const NSObject, tls: *const NSObject) -> *mut NSObject;
+    type NwProxyConfigSetUsernameAndPassword =
+        unsafe extern "C" fn(config: *const NSObject, user: *const c_char, password: *const c_char);
+    type NwProxyConfigAddExcludedDomain =
+        unsafe extern "C" fn(config: *const NSObject, domain: *const c_char);
+
+    struct NetworkProxyApi {
+        endpoint_create_host: NwEndpointCreateHost,
+        proxy_config_create_http_connect: NwProxyConfigCreateHttpConnect,
+        proxy_config_set_username_and_password: NwProxyConfigSetUsernameAndPassword,
+        proxy_config_add_excluded_domain: NwProxyConfigAddExcludedDomain,
+    }
+
+    const RTLD_LAZY: c_int = 0x1;
+
     extern "C" {
-        fn nw_endpoint_create_host(host: *const c_char, port: *const c_char) -> *mut NSObject;
-        fn nw_proxy_config_create_http_connect(
-            endpoint: *const NSObject,
-            tls: *const NSObject,
-        ) -> *mut NSObject;
-        fn nw_proxy_config_set_username_and_password(
-            config: *const NSObject,
-            user: *const c_char,
-            password: *const c_char,
-        );
-        fn nw_proxy_config_add_excluded_domain(config: *const NSObject, domain: *const c_char);
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    fn load_network_proxy_api() -> Option<&'static NetworkProxyApi> {
+        static API: OnceLock<Option<NetworkProxyApi>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let handle = dlopen(
+                c"/System/Library/Frameworks/Network.framework/Network".as_ptr(),
+                RTLD_LAZY,
+            );
+            if handle.is_null() {
+                return None;
+            }
+            let endpoint = dlsym(handle, c"nw_endpoint_create_host".as_ptr());
+            let create = dlsym(handle, c"nw_proxy_config_create_http_connect".as_ptr());
+            let set_auth = dlsym(
+                handle,
+                c"nw_proxy_config_set_username_and_password".as_ptr(),
+            );
+            let add_excluded = dlsym(handle, c"nw_proxy_config_add_excluded_domain".as_ptr());
+            if endpoint.is_null()
+                || create.is_null()
+                || set_auth.is_null()
+                || add_excluded.is_null()
+            {
+                return None;
+            }
+            Some(NetworkProxyApi {
+                endpoint_create_host: std::mem::transmute::<*mut c_void, NwEndpointCreateHost>(
+                    endpoint,
+                ),
+                proxy_config_create_http_connect: std::mem::transmute::<
+                    *mut c_void,
+                    NwProxyConfigCreateHttpConnect,
+                >(create),
+                proxy_config_set_username_and_password: std::mem::transmute::<
+                    *mut c_void,
+                    NwProxyConfigSetUsernameAndPassword,
+                >(set_auth),
+                proxy_config_add_excluded_domain: std::mem::transmute::<
+                    *mut c_void,
+                    NwProxyConfigAddExcludedDomain,
+                >(add_excluded),
+            })
+        })
+        .as_ref()
     }
 
     let window = webview.clone();
@@ -139,27 +195,39 @@ pub fn configure_webkit(
         // Tauri 保证闭包在主线程，WKWebView 指针只在闭包内使用。
         let view = &*platform.inner().cast::<WKWebView>();
         let store = view.configuration().websiteDataStore();
+        let supports_proxy: bool =
+            msg_send![&*store, respondsToSelector: sel!(setProxyConfigurations:)];
+        if !supports_proxy {
+            if settings.is_active() {
+                log::warn!(
+                    "[network] 当前 macOS 版本不支持 WKWebView 代理配置，网页请求将使用系统默认网络"
+                );
+            }
+            finish_navigation(&window, navigate_to);
+            return;
+        }
         let proxy = (|| {
             let url = updater_proxy_url(&settings)?;
+            let api = load_network_proxy_api()?;
             let host = CString::new(url.host_str()?.trim_matches(['[', ']'])).ok()?;
             let port = CString::new(url.port_or_known_default()?.to_string()).ok()?;
             let endpoint =
-                Retained::from_raw(nw_endpoint_create_host(host.as_ptr(), port.as_ptr()))?;
-            let config = Retained::from_raw(nw_proxy_config_create_http_connect(
+                Retained::from_raw((api.endpoint_create_host)(host.as_ptr(), port.as_ptr()))?;
+            let config = Retained::from_raw((api.proxy_config_create_http_connect)(
                 &*endpoint,
                 std::ptr::null(),
             ))?;
             if !settings.username.is_empty() {
                 let user = CString::new(settings.username.as_str()).ok()?;
                 let password = CString::new(settings.password.as_str()).ok()?;
-                nw_proxy_config_set_username_and_password(
+                (api.proxy_config_set_username_and_password)(
                     &*config,
                     user.as_ptr(),
                     password.as_ptr(),
                 );
             }
             for domain in [c"localhost", c"127.0.0.1", c"::1", c".local"] {
-                nw_proxy_config_add_excluded_domain(&*config, domain.as_ptr());
+                (api.proxy_config_add_excluded_domain)(&*config, domain.as_ptr());
             }
             Some(config)
         })();

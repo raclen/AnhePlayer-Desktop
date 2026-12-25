@@ -15,6 +15,7 @@
     inset: 0;
     z-index: 1000;
     background: var(--color-bg-overlay);
+    -webkit-backdrop-filter: blur(var(--blur-overlay));
     backdrop-filter: blur(var(--blur-overlay));
     // 遮罩铺满窗口，需跟随窗口圆角，避免把透明四角涂成直角
     border-radius: var(--window-radius, 0px);
@@ -24,6 +25,7 @@
 @keyframes modal-backdrop-in {
     from {
         background-color: transparent;
+        -webkit-backdrop-filter: blur(0px);
         backdrop-filter: blur(0px);
     }
 }

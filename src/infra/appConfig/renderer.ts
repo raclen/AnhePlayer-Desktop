@@ -90,6 +90,7 @@ class AppConfig {
             'customize.hiddenNavDefaultsApplied': true,
             'customize.hiddenKugouNavApplied': true,
             'customize.hiddenQishuiNavApplied': true,
+            'customize.hiddenSubsonicNavApplied': true,
         });
     }
 }

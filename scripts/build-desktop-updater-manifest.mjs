@@ -28,6 +28,7 @@ assert.equal(readJson('package.json').version, version);
 const windows = 'AnhePlayer-Tauri-Windows';
 const linux = 'AnhePlayer-Preview-x86_64-unknown-linux-gnu';
 const mac = 'AnhePlayer-Preview-aarch64-apple-darwin';
+const macX64 = 'AnhePlayer-Preview-x86_64-apple-darwin';
 const find = (directory, suffix) => {
     const files = fs.readdirSync(directory, { recursive: true, withFileTypes: true });
     const found = files.filter((file) => file.isFile() && file.name.endsWith(suffix));
@@ -70,9 +71,17 @@ if (fs.existsSync(path.join(artifactDir, mac))) {
     // macOS 更新器使用 .app.tar.gz，不使用用户手动安装的 .dmg；目录存在时仍须校验两者齐全。
     assert.ok(find(path.join(artifactDir, mac), `_${version}_aarch64.dmg`));
     assets.app = signedAsset(mac, '.app.tar.gz');
-    includedPlatforms.push('macos');
+    includedPlatforms.push('macos-arm64');
 } else {
-    console.warn(`未找到 macOS 产物目录（${mac}），跳过 macOS 更新清单条目`);
+    console.warn(`未找到 macOS arm64 产物目录（${mac}），跳过 macOS arm64 更新清单条目`);
+}
+
+if (fs.existsSync(path.join(artifactDir, macX64))) {
+    assert.ok(find(path.join(artifactDir, macX64), `_${version}_x64.dmg`));
+    assets.appX64 = signedAsset(macX64, '.app.tar.gz');
+    includedPlatforms.push('macos-x64');
+} else {
+    console.warn(`未找到 macOS Intel 产物目录（${macX64}），跳过 macOS Intel 更新清单条目`);
 }
 
 const { latest, legacy } = buildTransitionManifests({

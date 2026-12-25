@@ -16,6 +16,7 @@ fn native_target(target: &str) -> Option<&'static str> {
         "x86_64-pc-windows-msvc" => Some("windows-x64"),
         "x86_64-unknown-linux-gnu" => Some("linux-x64"),
         "aarch64-apple-darwin" => Some("macos-arm64"),
+        "x86_64-apple-darwin" => Some("macos-x64"),
         _ => None,
     }
 }

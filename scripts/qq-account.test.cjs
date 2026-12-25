@@ -372,8 +372,10 @@ test('老 hiddenNavItems 只补默认隐藏入口，不覆盖原选择', () => {
         'qq-music',
         'kugou-music',
         'qishui-music',
+        'subsonic',
     ]);
     assert.equal(result.config['customize.hiddenNavDefaultsApplied'], true);
+    assert.equal(result.config['customize.hiddenSubsonicNavApplied'], true);
 
     const again = migrate.migrateHiddenNavItems(result.config);
     assert.equal(again.changed, false);
@@ -382,6 +384,7 @@ test('老 hiddenNavItems 只补默认隐藏入口，不覆盖原选择', () => {
         'qq-music',
         'kugou-music',
         'qishui-music',
+        'subsonic',
     ]);
 });
 

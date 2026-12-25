@@ -275,7 +275,7 @@ test('汽水歌单 ID 校验拒绝全零、非数字与超长值', () => {
     assert.equal(normalize.isValidQishuiPlaylistId(''), false);
 });
 
-test('老 hiddenNavItems 只补 QQ / 酷狗概念版 / 汽水，不覆盖原选择', () => {
+test('老 hiddenNavItems 只补 QQ / 酷狗概念版 / 汽水 / 音乐服务器，不覆盖原选择', () => {
     const result = migrate.migrateHiddenNavItems({
         'customize.hiddenNavItems': ['radio'],
         'customize.hiddenNavDefaultsApplied': false,
@@ -286,16 +286,18 @@ test('老 hiddenNavItems 只补 QQ / 酷狗概念版 / 汽水，不覆盖原选�
         'qq-music',
         'kugou-music',
         'qishui-music',
+        'subsonic',
     ]);
     assert.equal(result.config['customize.hiddenNavDefaultsApplied'], true);
     assert.equal(result.config['customize.hiddenKugouNavApplied'], true);
     assert.equal(result.config['customize.hiddenQishuiNavApplied'], true);
+    assert.equal(result.config['customize.hiddenSubsonicNavApplied'], true);
 
     const again = migrate.migrateHiddenNavItems(result.config);
     assert.equal(again.changed, false);
 });
 
-test('已完成 QQ 升级的老用户仍会补上酷狗与汽水入口默认隐藏', () => {
+test('已完成 QQ 升级的老用户仍会补上酷狗、汽水与音乐服务器入口默认隐藏', () => {
     const result = migrate.migrateHiddenNavItems({
         'customize.hiddenNavItems': ['qq-music'],
         'customize.hiddenNavDefaultsApplied': true,
@@ -307,9 +309,11 @@ test('已完成 QQ 升级的老用户仍会补上酷狗与汽水入口默认隐�
         'qq-music',
         'kugou-music',
         'qishui-music',
+        'subsonic',
     ]);
     assert.equal(result.config['customize.hiddenKugouNavApplied'], true);
     assert.equal(result.config['customize.hiddenQishuiNavApplied'], true);
+    assert.equal(result.config['customize.hiddenSubsonicNavApplied'], true);
     assert.equal(migrate.migrateHiddenNavItems(result.config).changed, false);
 
     // 用户手动显示账号入口后，不再被一次性迁移重新隐藏
@@ -320,7 +324,7 @@ test('已完成 QQ 升级的老用户仍会补上酷狗与汽水入口默认隐�
     assert.equal(migrate.migrateHiddenNavItems(shown).changed, false);
 });
 
-test('已完成汽水升级的老用户仍会补上酷狗概念版入口默认隐藏', () => {
+test('已完成汽水升级的老用户仍会补上酷狗概念版与音乐服务器入口默认隐藏', () => {
     const result = migrate.migrateHiddenNavItems({
         'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
         'customize.hiddenNavDefaultsApplied': true,
@@ -332,13 +336,35 @@ test('已完成汽水升级的老用户仍会补上酷狗概念版入口默认�
         'qq-music',
         'qishui-music',
         'kugou-music',
+        'subsonic',
     ]);
     assert.equal(result.config['customize.hiddenKugouNavApplied'], true);
+    assert.equal(result.config['customize.hiddenSubsonicNavApplied'], true);
     assert.equal(migrate.migrateHiddenNavItems(result.config).changed, false);
 
     const shown = {
         ...result.config,
         'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
+    };
+    assert.equal(migrate.migrateHiddenNavItems(shown).changed, false);
+});
+
+test('已完成旧版全部入口升级的老用户仍会补上音乐服务器默认隐藏，手动开启后不再被覆盖', () => {
+    const result = migrate.migrateHiddenNavItems({
+        'customize.hiddenNavItems': ['qq-music'],
+        'customize.hiddenNavDefaultsApplied': true,
+        'customize.hiddenKugouNavApplied': true,
+        'customize.hiddenQishuiNavApplied': true,
+        'customize.hiddenSubsonicNavApplied': false,
+    });
+    assert.equal(result.changed, true);
+    assert.deepEqual(result.config['customize.hiddenNavItems'], ['qq-music', 'subsonic']);
+    assert.equal(result.config['customize.hiddenSubsonicNavApplied'], true);
+    assert.equal(migrate.migrateHiddenNavItems(result.config).changed, false);
+
+    const shown = {
+        ...result.config,
+        'customize.hiddenNavItems': ['qq-music'],
     };
     assert.equal(migrate.migrateHiddenNavItems(shown).changed, false);
 });

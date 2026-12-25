@@ -19,6 +19,8 @@ export const UPDATER_PLATFORM_ASSETS = Object.freeze({
     'linux-x86_64-deb': 'deb',
     'darwin-aarch64': 'app',
     'darwin-aarch64-app': 'app',
+    'darwin-x86_64': 'appX64',
+    'darwin-x86_64-app': 'appX64',
 });
 
 // Windows 产物必选；Linux / macOS 产物可选，缺失时跳过对应平台条目。

@@ -232,11 +232,18 @@ export function createQishuiSearchClient(request: QishuiRequest) {
         }
     }
 
+    function createSearchSessionId(): string {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return crypto.randomUUID();
+        }
+        return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+    }
+
     return async (query: string, page: number) => {
         if (!Number.isSafeInteger(page) || page < 1) throw new Error('汽水搜索页码无效');
         let session = sessions.get(query);
         if (page === 1) {
-            session = { id: crypto.randomUUID(), cursors: new Map([[1, '0']]) };
+            session = { id: createSearchSessionId(), cursors: new Map([[1, '0']]) };
             sessions.delete(query);
             sessions.set(query, session);
             if (sessions.size > 20) sessions.delete(sessions.keys().next().value!);

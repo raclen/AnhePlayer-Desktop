@@ -9,6 +9,7 @@
     flex-direction: column;
     flex-shrink: 0;
     background-color: var(--color-bg-sidebar);
+    -webkit-backdrop-filter: blur(var(--blur-md));
     backdrop-filter: blur(var(--blur-md));
     border-right: 1px solid var(--color-border-default);
     z-index: var(--z-sidebar);

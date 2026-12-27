@@ -1,9 +1,7 @@
 {
-    "version": "1.1.19",
+    "version": "1.1.20",
     "changeLog": [
-        "新增 macOS 12+ 兼容与 Intel (x64) 版本支持，补齐 Safari/WKWebView 毛玻璃样式兼容。",
-        "修复排行榜返回时状态丢失：从榜单详情返回后保留当前平台页签、列表与滚动位置。",
-        "音乐服务器侧边栏入口调整为默认隐藏，可在「设置 → 扩展功能」中按需开启。"
+        "维护发布：同步当前桌面端稳定构建并重新生成 Windows、Linux 与 macOS 安装及更新产物。"
     ],
     "download": [
         "https://anhe-player.loc.cc"

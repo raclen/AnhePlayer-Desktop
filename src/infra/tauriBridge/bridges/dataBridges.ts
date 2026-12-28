@@ -74,6 +74,8 @@ export function registerDataBridges(): void {
 
     // 3. Download Manager Bridge
     (window as any)[DOWNLOAD_KEY] = {
+        planDownloadQuality: (musicItem: Parameters<typeof downloadStore.planDownloadQuality>[0]) =>
+            downloadStore.planDownloadQuality(musicItem),
         addTask: (params: any) => downloadStore.addTask(params),
         addTasksBatch: (params: any) => downloadStore.addTasksBatch(params),
         pauseTask: (taskId: string) => downloadStore.pauseTask(taskId),

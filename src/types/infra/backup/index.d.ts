@@ -46,6 +46,12 @@ export type WebDavSyncPhase = 'idle' | 'syncing' | 'success' | 'error';
 /** WebDAV 同步方向 */
 export type WebDavSyncDirection = 'push' | 'pull' | 'merge' | 'noop';
 
+/** WebDAV 读取结果；更新文件时必须把强 ETag 原样带回 If-Match。 */
+export interface IWebDavDocument {
+    content: string;
+    etag: string;
+}
+
 /** WebDAV 同步状态快照 */
 export interface IWebDavSyncStatus {
     phase: WebDavSyncPhase;

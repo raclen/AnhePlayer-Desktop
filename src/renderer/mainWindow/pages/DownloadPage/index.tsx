@@ -7,6 +7,7 @@ import downloadManager, { useDownloadTasks } from '@infra/downloadManager/render
 import { TabBar, type TabItem } from '../../components/ui/TabBar';
 import { Button } from '../../components/ui/Button';
 import { showModal } from '../../components/ui/Modal/modalManager';
+import { requestDownloadQualityRetry } from '../../components/business/DownloadButton/requestSingleDownload';
 import type { IDownloadTask } from '@appTypes/infra/downloadManager';
 import { TaskTable } from './components/TaskTable';
 import { CompletedTab } from './components/CompletedTab';
@@ -71,7 +72,8 @@ export default function DownloadPage() {
     }, []);
 
     const handleReselectQuality = useCallback((task: IDownloadTask) => {
-        showModal('KugouLxDownloadModal', { task });
+        if (task.kugouConcept) showModal('KugouLxDownloadModal', { task });
+        else void requestDownloadQualityRetry(task);
     }, []);
 
     return (

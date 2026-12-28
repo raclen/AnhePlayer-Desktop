@@ -83,7 +83,7 @@ export interface IActivateSourceGroupParams {
 
 /** getMediaSource adapter 的返回值 */
 export interface IGetMediaSourceResult extends IPlugin.IMediaSourceResult {
-    /** 实际获取到的音质 */
+    /** 音源解析使用的档位，不代表文件实测 */
     quality: IMusic.IQualityKey;
     /** 跨平台重定向时的实际播放平台。 */
     sourcePlatform?: string;

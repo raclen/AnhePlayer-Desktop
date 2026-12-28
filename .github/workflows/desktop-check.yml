@@ -101,7 +101,7 @@ jobs:
                   scripts/netease-account.test.cjs scripts/qq-account.test.cjs
                   scripts/kugou-protocol.test.cjs scripts/qishui-account.test.cjs
                   scripts/qq-login-callback.test.cjs scripts/updater-manifest.test.mjs
-                  scripts/download-metadata.test.cjs scripts/audio-fade.test.cjs
+                  scripts/download-metadata.test.cjs scripts/download-quality.test.cjs scripts/audio-fade.test.cjs
                   scripts/global-shortcut.test.cjs
                   scripts/cache-maintenance.test.cjs scripts/cache-bridge.test.cjs
 
@@ -124,4 +124,4 @@ jobs:
                   commands::qishui::tests commands::qishui_parse::tests commands::qishui_protocol::tests
                   commands::audio_tag::tests
                   commands::global_shortcut::
-                  commands::system_util:: commands::subsonic::tests
+                  commands::system_util:: commands::subsonic::tests commands::webdav::tests

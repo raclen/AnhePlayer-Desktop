@@ -7,6 +7,7 @@ const { runInThisContext } = require('node:vm');
 const ts = require('typescript');
 
 const src = resolve(__dirname, '../src');
+const etagOf = (content) => `"${createHash('sha256').update(content).digest('hex').slice(0, 16)}"`;
 
 function loadModule(path, stubs = {}, loaded = new Map()) {
     if (loaded.has(path)) return loaded.get(path).exports;
@@ -1265,9 +1266,13 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
         },
         '../../ipc': {
             async tauriInvoke(command, args) {
-                if (command === 'webdav_get') return remotePayload;
+                if (command === 'webdav_get') {
+                    return { content: remotePayload, etag: etagOf(remotePayload) };
+                }
                 assert.equal(command, 'webdav_put');
+                assert.equal(args.expectedEtag, etagOf(remotePayload));
                 uploads.push(JSON.parse(args.content));
+                remotePayload = args.content;
             },
         },
     };
@@ -1331,13 +1336,14 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
     assert.deepEqual(values.globalRadioFavorites, [global]);
 
     const empty = musicSheetFixture({});
+    const emptyRemote = payload([radioOnly]);
     const emptyBackup = load('infra/tauriBridge/bridges/data/backupStore', {
         ...stubs,
         './jsonFile': empty.stubs['./jsonFile'],
         '../../ipc': {
             async tauriInvoke(command) {
                 assert.equal(command, 'webdav_get');
-                return payload([radioOnly]);
+                return { content: emptyRemote, etag: etagOf(emptyRemote) };
             },
         },
     }).backupStore;

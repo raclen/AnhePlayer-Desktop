@@ -39,7 +39,8 @@ export async function tauriInvoke<T = any>(
 ): Promise<T> {
     const internals = getTauriInternals();
     if (!internals) {
-        console.warn(`[TauriBridge] Environment is not Tauri, skip invoke: ${cmd}`, args);
+        // 不打印 args：WebDAV 等命令的参数包含密码/令牌，日志只保留命令名。
+        console.warn(`[TauriBridge] Environment is not Tauri, skip invoke: ${cmd}`);
         return Promise.resolve(null as unknown as T);
     }
     return internals.invoke<T>(cmd, args);

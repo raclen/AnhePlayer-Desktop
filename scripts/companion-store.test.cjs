@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { dirname, resolve } = require('node:path');
 const test = require('node:test');
@@ -6,6 +7,7 @@ const { runInThisContext } = require('node:vm');
 const ts = require('typescript');
 
 const src = resolve(__dirname, '../src');
+const etagOf = (content) => `"${createHash('sha256').update(content).digest('hex').slice(0, 16)}"`;
 
 function loadSource(path, stubs, loaded) {
     if (loaded.has(path)) return loaded.get(path).exports;
@@ -80,6 +82,8 @@ function createStoreHarness(
         online = [],
         onlineStorage = {},
         syncOnline = false,
+        getResponse,
+        beforePut,
     } = {},
 ) {
     const sync = loadSync();
@@ -161,8 +165,20 @@ function createStoreHarness(
         './tauriFs': { readTextFile: async () => null, writeTextFile: async () => true },
         '../../ipc': {
             tauriInvoke: async (command, args) => {
-                if (command === 'webdav_get') return serverFiles[args.path] ?? null;
+                if (command === 'webdav_get') {
+                    if (getResponse) return getResponse(args);
+                    const content = serverFiles[args.path];
+                    return content == null ? null : { content, etag: etagOf(content) };
+                }
                 if (command === 'webdav_put') {
+                    if (beforePut) beforePut(args);
+                    const current = serverFiles[args.path];
+                    const expected = args.expectedEtag ?? null;
+                    if (expected === null) {
+                        if (current != null) throw new Error('WebDAV PUT failed: HTTP 412');
+                    } else if (current == null || etagOf(current) !== expected) {
+                        throw new Error('WebDAV 远程文件已被其他设备修改，请重新同步');
+                    }
                     serverFiles[args.path] = args.content;
                     return null;
                 }
@@ -808,4 +824,68 @@ test('删除经基线传播，删除与修改冲突保留仍存在的一端', as
     const conflicted = await harness.backupStore.syncWebDAV();
     assert.equal(conflicted.conflictsCount, 1);
     assert.deepEqual(harness.getRadio(), [{ id: 'qtfm:2', name: '二台(新)', country: 'CN' }]);
+});
+
+test('WebDAV 更新必须携带强 ETag，远端被并发修改时拒绝覆盖并可重试', async (t) => {
+    let conflictOnce = false;
+    const harness = createStoreHarness(t, {
+        radio: [{ id: 'qtfm:1', name: '一台', country: 'CN' }],
+        beforePut: (args) => {
+            if (!conflictOnce) return;
+            conflictOnce = false;
+            // 模拟读取后、写入前另一台设备更新了远端文件。
+            harness.serverFiles[args.path] = JSON.stringify({
+                version: 1,
+                sections: {
+                    domesticRadio: {
+                        items: [
+                            { id: 'qtfm:1', name: '一台', country: 'CN' },
+                            { id: 'qtfm:3', name: '三台', country: 'CN' },
+                        ],
+                    },
+                },
+                otherDevice: true,
+            });
+        },
+    });
+    assert.equal((await harness.backupStore.syncWebDAV()).success, true);
+    assert.equal(harness.serverFiles['/AnhePlayer/AnhePlayerBackup.json'], undefined);
+    const path = '/AnhePlayer/AnhePlayerSyncData.json';
+    assert.ok(JSON.parse(harness.serverFiles[path]).sections.domesticRadio.items.length === 1);
+
+    harness.getRadio().push({ id: 'qtfm:2', name: '二台', country: 'CN' });
+    conflictOnce = true;
+    const conflicted = await harness.backupStore.syncWebDAV();
+    assert.equal(conflicted.success, false);
+    assert.match(conflicted.error, /已被其他设备修改/);
+    const afterConflict = JSON.parse(harness.serverFiles[path]);
+    assert.equal(afterConflict.otherDevice, true);
+    assert.deepEqual(afterConflict.sections.domesticRadio.items, [
+        { id: 'qtfm:1', name: '一台', country: 'CN' },
+        { id: 'qtfm:3', name: '三台', country: 'CN' },
+    ]);
+
+    const retried = await harness.backupStore.syncWebDAV();
+    assert.equal(retried.success, true);
+    assert.deepEqual(
+        JSON.parse(harness.serverFiles[path]).sections.domesticRadio.items.map((item) => item.id),
+        ['qtfm:1', 'qtfm:2', 'qtfm:3'],
+    );
+});
+
+test('WebDAV 返回弱 ETag 或旧字符串格式时安全失败且不上传', async (t) => {
+    for (const [getResponse, pattern] of [
+        [() => ({ content: '{}', etag: 'W/"weak"' }), /强 ETag/],
+        [() => ({ content: '{}', etag: '' }), /强 ETag/],
+        [() => JSON.stringify({ version: 1, sections: {} }), /返回格式无效/],
+    ]) {
+        const harness = createStoreHarness(t, {
+            radio: [{ id: 'qtfm:1', name: '一台', country: 'CN' }],
+            getResponse,
+        });
+        const result = await harness.backupStore.syncWebDAV();
+        assert.equal(result.success, false);
+        assert.match(result.error, pattern);
+        assert.equal(harness.serverFiles['/AnhePlayer/AnhePlayerSyncData.json'], undefined);
+    }
 });

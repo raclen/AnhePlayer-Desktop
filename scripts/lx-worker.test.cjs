@@ -208,6 +208,28 @@ test('网易云自定义音源把歌曲 ID 和音质传给脚本，不走内置�
     ]);
 });
 
+test('洛雪脚本报告的音质与请求档位分开返回', async () => {
+    const worker = await bootWorker(
+        `() => ({ url: 'https://fixture.invalid/audio.mp3', quality: '320k' })`,
+        'wy',
+    );
+    worker.invoke('reported', 'getMediaSource', [{ id: '123', platform: '测试' }, 'high']);
+    await flush();
+    assert.deepEqual(worker.replies('reported'), [
+        {
+            type: 'call_success',
+            id: 'reported',
+            result: {
+                url: 'https://fixture.invalid/audio.mp3',
+                quality: 'high',
+                reportedQuality: 'standard',
+                headers: undefined,
+                userAgent: undefined,
+            },
+        },
+    ]);
+});
+
 test('网易云自定义音源无结果或失败时，不把官方外链当成成功结果', async () => {
     const worker = await bootWorker(
         `({ info }) => {
@@ -282,6 +304,52 @@ test('洛雪请求不泄漏内部 id，平铺专辑使聚合脚本使用原 ID �
     });
     assert.equal(worker.replies('play')[0].result.url, 'https://fixture.invalid/audio');
     assert.deepEqual(track, before, '脚本适配不能改写曲库/队列里的歌曲');
+});
+
+test('洛雪脚本入参剥离跨端备份与本地内部字段', async () => {
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'wy');
+    const track = {
+        id: 'wy_123',
+        platform: 'wy',
+        title: '歌曲',
+        artist: '歌手',
+        songmid: '123',
+        _backupPlatform: '网易云音乐',
+        _backupId: 'wy@123',
+        source: '网易云音乐',
+        sourceId: '123',
+        sourceData: '{"internal":true}',
+        lxSourceKey: 'wy',
+        downloadData: { path: '/tmp/a.mp3', quality: 'high' },
+        localPath: '/tmp/a.mp3',
+        raw: {
+            id: 123,
+            name: '歌曲',
+            _backupPlatform: '网易云音乐',
+            _backupId: 'wy@123',
+            sourceId: '123',
+            sourceData: '{"internal":true}',
+            localPath: '/tmp/a.mp3',
+        },
+    };
+    const before = structuredClone(track);
+    const info = await snapshotMusicInfo(worker, track);
+    for (const key of [
+        '_backupPlatform',
+        '_backupId',
+        'sourceId',
+        'sourceData',
+        'lxSourceKey',
+        'downloadData',
+        'localPath',
+    ]) {
+        assert.equal(Object.hasOwn(info, key), false, `顶层不应泄漏 ${key}`);
+        assert.equal(Object.hasOwn(info.raw, key), false, `raw 不应泄漏 ${key}`);
+    }
+    assert.equal(info.source, 'wy');
+    assert.equal(info.songmid, '123');
+    assert.equal(info.raw.id, 123);
+    assert.deepEqual(track, before, '清理脚本入参不能改写原曲目对象');
 });
 
 for (const [source, meta, expected] of [

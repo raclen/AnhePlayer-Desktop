@@ -22,12 +22,14 @@ import type {
     IAddDownloadParams,
     IRetryDownloadOptions,
     ActiveDownloadStatus,
+    DownloadQualityPlan,
 } from '@appTypes/infra/downloadManager';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 
 // ─── Bridge API ───
 
 interface IMod {
+    planDownloadQuality(item: IMusic.IMusicItem | IMusicItemSlim): Promise<DownloadQualityPlan>;
     addTask(params: IAddDownloadParams): Promise<IDownloadTask>;
     addTasksBatch(params: {
         musicItems: Array<IMusic.IMusicItem | IMusicItemSlim>;
@@ -63,6 +65,8 @@ interface IRendererEvents {
 class DownloadManagerRenderer {
     // ─── 代理方法 ───
 
+    planDownloadQuality = (item: IMusic.IMusicItem | IMusicItemSlim) =>
+        mod.planDownloadQuality(item);
     addTask = mod.addTask.bind(mod);
     addTasksBatch = mod.addTasksBatch.bind(mod);
     pauseTask = mod.pauseTask.bind(mod);

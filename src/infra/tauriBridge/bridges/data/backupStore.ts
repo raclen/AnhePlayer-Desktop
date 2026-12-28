@@ -36,7 +36,12 @@ import {
     readLocalRadioSection,
     subscribeOnlinePlaylistChange,
 } from '@infra/backup/renderer/companionData';
-import { parseBackupData, type IParsedBackup } from '@infra/backup/common/restoreValidation';
+import {
+    parseBackupData,
+    toBackupSong,
+    type IParsedBackup,
+} from '@infra/backup/common/restoreValidation';
+import { canonicalBackupKey } from '@infra/backup/common/sourceIdentity';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { subscribeRadioFavoriteChange } from '@infra/radio/favorites';
 import { CONTEXT_BRIDGE_KEY as PLUGIN_BRIDGE_KEY } from '@infra/pluginManager/common/constant';
@@ -51,6 +56,7 @@ import type {
     IBackupSheet,
     IWebDavSyncResult,
     IWebDavSyncStatus,
+    IWebDavDocument,
     RestoreMode,
     WebDavSyncDirection,
 } from '@appTypes/infra/backup';
@@ -85,6 +91,24 @@ interface ICompanionOutcome {
     conflictsCount: number;
 }
 
+type WebDavGetValue = IWebDavDocument | null;
+
+function normalizeWebDavGet(value: WebDavGetValue): { raw: string | null; etag: string | null } {
+    if (value == null) return { raw: null, etag: null };
+    if (
+        typeof value !== 'object' ||
+        typeof value.content !== 'string' ||
+        typeof value.etag !== 'string'
+    ) {
+        throw new Error('WebDAV 返回格式无效');
+    }
+    const etag = value.etag.trim();
+    if (!etag || etag.startsWith('W/') || /[\r\n]/.test(etag)) {
+        throw new Error('WebDAV 服务器未提供强 ETag，拒绝同步');
+    }
+    return { raw: value.content, etag };
+}
+
 /** 双路 FNV-1a 哈希（用于检测歌单内容及 WebDAV 服务器配置变更） */
 function hashText(raw: string): string {
     let h1 = 0x811c9dc5;
@@ -104,7 +128,9 @@ function computeSheetsHash(sheets: IBackupSheet[]): string {
     const canonical = sheets.map((sheet) => ({
         id: sheet.id,
         title: sheet.title,
-        keys: (sheet.musicList ?? []).map((item) => compositeKey(item.platform, String(item.id))),
+        keys: (sheet.musicList ?? []).map(
+            (item) => canonicalBackupKey(item) ?? compositeKey(item.platform, String(item.id)),
+        ),
     }));
     return hashText(JSON.stringify(canonical));
 }
@@ -140,7 +166,7 @@ function mergeBackupSheets(
         const seen = new Set<string>();
         const result: IMusic.IMusicItem[] = [];
         for (const item of [...primary, ...secondary]) {
-            const key = compositeKey(item.platform, String(item.id));
+            const key = canonicalBackupKey(item) ?? compositeKey(item.platform, String(item.id));
             if (seen.has(key)) continue;
             seen.add(key);
             result.push(item);
@@ -459,14 +485,16 @@ class BackupStore {
             let result: IBackupResult = { success: true, sheetsCount: 0, songsCount: 0 };
             let restoredHash = sameMeta?.lastSyncHash ?? null;
             if (songsEnabled) {
-                const raw = await tauriInvoke<string | null>('webdav_get', {
-                    ...creds,
-                    path: WEBDAV_BACKUP_PATH,
-                });
-                if (raw == null) {
+                const fetched = normalizeWebDavGet(
+                    await tauriInvoke<WebDavGetValue>('webdav_get', {
+                        ...creds,
+                        path: WEBDAV_BACKUP_PATH,
+                    }),
+                );
+                if (fetched.raw == null) {
                     return { success: false, error: 'webdav_backup_file_not_exist' };
                 }
-                const data = parseBackupData(raw);
+                const data = parseBackupData(fetched.raw);
                 result = await this.importWithProgress(data, mode);
                 if (!result.success) return result;
                 const latest = await this.buildBackupData();
@@ -678,22 +706,30 @@ class BackupStore {
         url: string;
         username: string;
         password: string;
-    }): Promise<{ raw: string | null; document: CompanionDocument | null }> {
-        const raw = await tauriInvoke<string | null>('webdav_get', {
-            ...creds,
-            path: COMPANION_SYNC_PATH,
-        });
-        return { raw, document: raw == null ? null : parseCompanionDocument(raw) };
+    }): Promise<{ raw: string | null; document: CompanionDocument | null; etag: string | null }> {
+        const fetched = normalizeWebDavGet(
+            await tauriInvoke<WebDavGetValue>('webdav_get', {
+                ...creds,
+                path: COMPANION_SYNC_PATH,
+            }),
+        );
+        return {
+            raw: fetched.raw,
+            document: fetched.raw == null ? null : parseCompanionDocument(fetched.raw),
+            etag: fetched.etag,
+        };
     }
 
     private async putCompanionDocument(
         creds: { url: string; username: string; password: string },
         document: CompanionDocument,
+        expectedEtag: string | null,
     ): Promise<void> {
         await tauriInvoke('webdav_put', {
             ...creds,
             path: COMPANION_SYNC_PATH,
             content: encodeCompanionDocument(document),
+            expectedEtag,
         });
     }
 
@@ -712,7 +748,8 @@ class BackupStore {
                 conflictsCount: 0,
             };
         }
-        const { document: remoteDocument } = await this.getCompanionDocument(creds);
+        const { document: remoteDocument, etag: remoteEtag } =
+            await this.getCompanionDocument(creds);
         let document = remoteDocument ?? emptyCompanionDocument();
         const nextBases: Record<string, Record<string, string>> = { ...previousBases };
         const replacements: Partial<Record<CompanionSectionKey, Record<string, unknown>[]>> = {};
@@ -759,7 +796,7 @@ class BackupStore {
 
         if (remoteChanged) {
             document = withSections(document, replacements);
-            await this.putCompanionDocument(creds, document);
+            await this.putCompanionDocument(creds, document, remoteEtag);
         }
         for (const [section, pending] of localToApply) {
             await this.applyCompanionEntries(section, pending.entries, pending.observedEntries);
@@ -796,7 +833,8 @@ class BackupStore {
                 conflictsCount: 0,
             };
         }
-        const { document: remoteDocument } = await this.getCompanionDocument(creds);
+        const { document: remoteDocument, etag: remoteEtag } =
+            await this.getCompanionDocument(creds);
         let document = remoteDocument ?? emptyCompanionDocument();
         const replacements: Partial<Record<CompanionSectionKey, Record<string, unknown>[]>> = {};
         let conflicts = 0;
@@ -830,7 +868,7 @@ class BackupStore {
         }
         if (changed) {
             document = withSections(document, replacements);
-            await this.putCompanionDocument(creds, document);
+            await this.putCompanionDocument(creds, document, remoteEtag);
         }
         return {
             direction: 'push',
@@ -951,10 +989,13 @@ class BackupStore {
             let sheetDirection: WebDavSyncDirection = 'noop';
 
             if (songsEnabled) {
-                const raw = await tauriInvoke<string | null>('webdav_get', {
-                    ...creds,
-                    path: WEBDAV_BACKUP_PATH,
-                });
+                const fetched = normalizeWebDavGet(
+                    await tauriInvoke<WebDavGetValue>('webdav_get', {
+                        ...creds,
+                        path: WEBDAV_BACKUP_PATH,
+                    }),
+                );
+                const raw = fetched.raw;
                 const remote = raw == null ? null : parseBackupData(raw);
                 if (remote?.skippedSongsCount) {
                     // 自动同步不能把有损清洗当作远端主动删除，也不能把清洗结果回写到远端。
@@ -975,7 +1016,7 @@ class BackupStore {
                             (sheet) =>
                                 sheet.id === DEFAULT_FAVORITE_SHEET_ID && !sheet.musicList.length,
                         );
-                    if (!keepLegacyBackup) await this.putBackupData(creds, localData);
+                    if (!keepLegacyBackup) await this.putBackupData(creds, localData, fetched.etag);
                     finalSheets = localData.musicSheets;
                     finalHash = localHash;
                     sheetDirection = keepLegacyBackup ? 'noop' : 'push';
@@ -998,7 +1039,7 @@ class BackupStore {
                             computeSheetsHash(remoteData.musicSheets) === baseHash)
                     ) {
                         // 兼容还含电台条目的旧同步基线，避免把未变动的远端当作冲突。
-                        await this.putBackupData(creds, localData);
+                        await this.putBackupData(creds, localData, fetched.etag);
                         finalSheets = localData.musicSheets;
                         finalHash = localHash;
                         sheetDirection = 'push';
@@ -1028,11 +1069,15 @@ class BackupStore {
                                 await musicSheetStore.applySyncedSheets(mergedSheets);
                             }
                             if (mergedHash !== remoteHash) {
-                                await this.putBackupData(creds, {
-                                    version: 1,
-                                    createdAt: Date.now(),
-                                    musicSheets: mergedSheets,
-                                });
+                                await this.putBackupData(
+                                    creds,
+                                    {
+                                        version: 1,
+                                        createdAt: Date.now(),
+                                        musicSheets: mergedSheets,
+                                    },
+                                    fetched.etag,
+                                );
                             }
                             finalSheets = mergedSheets;
                             finalHash = mergedHash;
@@ -1084,11 +1129,23 @@ class BackupStore {
     private async putBackupData(
         creds: { url: string; username: string; password: string },
         data: IBackupData,
+        expectedEtag?: string | null,
     ): Promise<void> {
+        let etag = expectedEtag ?? null;
+        if (expectedEtag === undefined) {
+            const fetched = normalizeWebDavGet(
+                await tauriInvoke<WebDavGetValue>('webdav_get', {
+                    ...creds,
+                    path: WEBDAV_BACKUP_PATH,
+                }),
+            );
+            etag = fetched.etag;
+        }
         await tauriInvoke('webdav_put', {
             ...creds,
             path: WEBDAV_BACKUP_PATH,
             content: JSON.stringify(data),
+            expectedEtag: etag,
         });
     }
 
@@ -1097,10 +1154,16 @@ class BackupStore {
         const sheets = await musicSheetStore.getExportableSheets();
         const musicSheets: IBackupSheet[] = [];
         for (const sheet of sheets) {
+            const raw = await musicSheetStore.getSheetMusicRaw(sheet.id);
+            const musicList = raw
+                .map((item) => toBackupSong(item))
+                .filter((item): item is IMusic.IMusicItem => item !== null);
+            // 仅含本地文件/电台等不可跨端条目的歌单不生成空壳；明确为空的歌单照常保留。
+            if (raw.length > 0 && musicList.length === 0) continue;
             musicSheets.push({
                 id: sheet.id,
                 title: sheet.title,
-                musicList: await musicSheetStore.getSheetMusicRaw(sheet.id),
+                musicList,
             });
         }
         return {

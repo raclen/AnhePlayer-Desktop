@@ -66,10 +66,11 @@ export async function isFolder(path: string): Promise<boolean> {
     }
 }
 
-export async function removePath(path: string): Promise<void> {
+export async function removePath(path: string, ignoreErrors = true): Promise<void> {
     try {
         await tauriInvoke('fs_remove', { path });
-    } catch {
+    } catch (error) {
+        if (!ignoreErrors) throw error;
         /* 不存在等情况忽略 */
     }
 }

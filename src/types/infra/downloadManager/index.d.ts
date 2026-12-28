@@ -1,5 +1,6 @@
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import type { IGetMediaSourceResult } from '@appTypes/infra/pluginManager';
+import type { DownloadQualityOption } from '@infra/downloadManager/common/downloadQuality';
 
 /** 下载任务状态 */
 export type DownloadStatus = 'pending' | 'downloading' | 'paused' | 'completed' | 'error';
@@ -23,6 +24,8 @@ export interface IDownloadTask {
     album: string;
     /** 目标音质 */
     quality: IMusic.IQualityKey;
+    /** 用户显式选质；旧任务不设此字段，沿用原有下载设置 */
+    strictQuality?: boolean;
     /** 当前状态 */
     status: DownloadStatus;
     /** 最终保存路径 */
@@ -91,6 +94,8 @@ export interface IAddDownloadParams {
     quality?: IMusic.IQualityKey;
     /** 指定音源插件 hash */
     sourceHash?: string;
+    /** 仅尝试指定音质和插件 */
+    strictQuality?: boolean;
     /** 酷狗概念版经洛雪白名单转换的下载任务 */
     kugouConcept?: boolean;
 }
@@ -99,7 +104,19 @@ export interface IAddDownloadParams {
 export interface IRetryDownloadOptions {
     quality?: IMusic.IQualityKey;
     sourceHash?: string;
+    strictQuality?: boolean;
 }
+
+/** 单曲下载准备结果，不创建任务，也不请求音频地址 */
+export type DownloadQualityPlan =
+    | { kind: 'automatic' }
+    | { kind: 'unavailable' }
+    | {
+          kind: 'selectable';
+          musicItem: IMusic.IMusicItem;
+          sourceHash: string;
+          options: DownloadQualityOption[];
+      };
 
 /** 下载任务状态变更事件 */
 export interface IDownloadTaskEvent {

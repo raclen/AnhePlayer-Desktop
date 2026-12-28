@@ -21,7 +21,9 @@ const TaskRow = memo(function TaskRow({
     const { t } = useTranslation();
     const isActive = task.status === 'downloading' || task.status === 'paused';
     const canReselectQuality =
-        Boolean(task.kugouConcept) && task.status === 'error' && Boolean(onReselectQuality);
+        Boolean(task.kugouConcept || task.strictQuality) &&
+        task.status === 'error' &&
+        Boolean(onReselectQuality);
 
     return (
         <tr className="p-download__row">

@@ -1,6 +1,7 @@
 import type { ContextMenuEntry } from '../../ui/ContextMenu';
 import { showToast } from '../../ui/Toast';
 import { showModal } from '../../ui/Modal/modalManager';
+import { requestSingleDownload } from '../DownloadButton/requestSingleDownload';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import {
     RECENTLY_PLAYED_ID,
@@ -366,7 +367,11 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
                 icon: <Download />,
                 label: i18n.t('common.download'),
                 onClick: () => {
-                    downloadManager.addTasksBatch({ musicItems: notDownloaded });
+                    if (items.length === 1) {
+                        void requestSingleDownload(notDownloaded[0]);
+                    } else {
+                        void downloadManager.addTasksBatch({ musicItems: notDownloaded });
+                    }
                 },
             });
         }

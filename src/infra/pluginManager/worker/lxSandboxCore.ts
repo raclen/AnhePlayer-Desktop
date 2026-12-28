@@ -634,12 +634,36 @@ function readPluginHeader(code: string): Record<string, string> {
     return meta;
 }
 
+/** 仅本机备份/同步使用的内部字段，不能透传给 QuickJS 音源脚本。 */
+const LX_INTERNAL_FIELDS = new Set([
+    'sourceId',
+    'sourceData',
+    'lxSourceKey',
+    'downloadData',
+    'localPath',
+]);
+
+function stripLxInternalFields(value: unknown): Record<string, any> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    const result: Record<string, any> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, any>)) {
+        if (key.toLowerCase().startsWith('_backup') || LX_INTERNAL_FIELDS.has(key)) continue;
+        result[key] = entry;
+    }
+    return result;
+}
+
 function extractLxMusicInfo(musicItem: IMusic.IMusicItemPartial): Record<string, any> {
-    const raw = (musicItem as any)?.raw ?? (musicItem as any)?.musicInfo ?? {};
-    return {
+    const rawValue = (musicItem as any)?.raw ?? (musicItem as any)?.musicInfo;
+    const rawSource = rawValue ?? {};
+    const hasRawObject = !!rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue);
+    const raw = stripLxInternalFields(rawSource);
+    const info: Record<string, any> = {
         ...raw,
-        ...musicItem,
+        ...stripLxInternalFields(musicItem),
     };
+    if (hasRawObject) info.raw = raw;
+    return info;
 }
 
 function buildLxMusicInfo(
@@ -647,7 +671,9 @@ function buildLxMusicInfo(
     sourceKey: string,
 ): Record<string, any> {
     const info = extractLxMusicInfo(musicItem);
-    const raw = (musicItem as any)?.raw ?? (musicItem as any)?.musicInfo ?? {};
+    const raw = stripLxInternalFields(
+        (musicItem as any)?.raw ?? (musicItem as any)?.musicInfo ?? {},
+    );
     const meta = info.meta ?? {};
     // 平台播放标识优先于列表/队列 id；v2 歌单只把平台标识放在 meta 中。
     const fallbackId =
@@ -783,10 +809,16 @@ function normalizeLxMusicUrlResult(result: any): IPlugin.IMediaSourceResult | nu
     if (typeof result === 'object') {
         const url = result.url ?? result.musicUrl ?? result.location;
         if (!url) return null;
+        const reported =
+            typeof result.quality === 'string' ? result.quality.trim().toLowerCase() : '';
+        const reportedQuality = (Object.keys(LX_QUALITY_MAP) as IMusic.IQualityKey[]).find(
+            (key) => LX_QUALITY_MAP[key] === reported || key === reported,
+        );
         return {
             url,
             headers: result.headers,
             userAgent: result.userAgent ?? result.headers?.['user-agent'],
+            ...(reportedQuality ? { reportedQuality } : {}),
         };
     }
     return null;

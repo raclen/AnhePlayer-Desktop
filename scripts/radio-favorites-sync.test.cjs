@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { dirname, resolve } = require('node:path');
 const test = require('node:test');
@@ -6,6 +7,7 @@ const { runInThisContext } = require('node:vm');
 const ts = require('typescript');
 
 const src = resolve(__dirname, '../src');
+const etagOf = (content) => `"${createHash('sha256').update(content).digest('hex').slice(0, 16)}"`;
 
 function loadSource(path, stubs, loaded) {
     if (loaded.has(path)) return loaded.get(path).exports;
@@ -149,8 +151,18 @@ function createHarness(
         './tauriFs': { readTextFile: async () => null, writeTextFile: async () => true },
         '../../ipc': {
             tauriInvoke: async (command, args) => {
-                if (command === 'webdav_get') return serverFiles[args.path] ?? null;
+                if (command === 'webdav_get') {
+                    const content = serverFiles[args.path];
+                    return content == null ? null : { content, etag: etagOf(content) };
+                }
                 if (command === 'webdav_put') {
+                    const current = serverFiles[args.path];
+                    const expected = args.expectedEtag ?? null;
+                    if (expected === null) {
+                        if (current != null) throw new Error('WebDAV PUT failed: HTTP 412');
+                    } else if (current == null || etagOf(current) !== expected) {
+                        throw new Error('WebDAV 远程文件已被其他设备修改，请重新同步');
+                    }
                     serverFiles[args.path] = args.content;
                     return true;
                 }

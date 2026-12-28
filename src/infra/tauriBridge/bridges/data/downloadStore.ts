@@ -12,8 +12,9 @@
  * - 标签写入：完成通知前等待 Rust write_audio_meta 嵌入封面与歌词（失败不损坏原音频）
  */
 import { nanoid } from 'nanoid';
-import { QUALITY_KEYS, INTERNAL_SLIM_KEY } from '@common/constant';
+import { QUALITY_KEYS, INTERNAL_SLIM_KEY, LOCAL_PLUGIN_NAME } from '@common/constant';
 import { compositeKey } from '@common/mediaKey';
+import { isRadioMedia } from '@common/radioBrowser';
 import LyricParser from '@common/lyricParser';
 import sanitizeFileName from '@common/sanitizeFileName';
 import delay from '@common/delay';
@@ -21,6 +22,10 @@ import { safeParse, safeStringify } from '@common/safeSerialize';
 import { CONTEXT_BRIDGE_KEY as PLUGIN_KEY } from '@infra/pluginManager/common/constant';
 import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
 import { LX_DOWNLOAD_BUDGET_MS, withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
+import {
+    filterDownloadQualityOptions,
+    readDownloadQualityOptions,
+} from '@infra/downloadManager/common/downloadQuality';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import {
@@ -33,6 +38,7 @@ import type {
     IDownloadTaskEvent,
     IAddDownloadParams,
     IRetryDownloadOptions,
+    DownloadQualityPlan,
 } from '@appTypes/infra/downloadManager';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import type { IGetMediaSourceResult } from '@appTypes/infra/pluginManager';
@@ -237,6 +243,7 @@ class DownloadStore {
     private triedQualities = new Map<string, Set<IMusic.IQualityKey>>();
     /** 每个任务下载阶段遇到的可恢复传输中断重取址次数 */
     private transportRetries = new Map<string, number>();
+    private retryingTasks = new Set<string>();
 
     /** 元数据补全并发池状态 */
     private metadataActive = 0;
@@ -387,7 +394,7 @@ class DownloadStore {
         musicItem: IMusic.IMusicItem | IMusicItemSlim,
         targetQuality: IMusic.IQualityKey,
         downloadPath: string,
-        options?: { sourceHash?: string | null; kugouConcept?: boolean },
+        options?: { sourceHash?: string | null; kugouConcept?: boolean; strictQuality?: boolean },
     ): IDownloadTask {
         const platform = musicItem.platform;
         const musicId = String(musicItem.id);
@@ -414,6 +421,7 @@ class DownloadStore {
             error: null,
             sourceHash: options?.sourceHash ?? null,
             ...(options?.kugouConcept ? { kugouConcept: true } : {}),
+            ...(options?.strictQuality ? { strictQuality: true } : {}),
             createdAt: now,
             updatedAt: now,
         };
@@ -432,6 +440,32 @@ class DownloadStore {
         return { targetQuality, downloadPath };
     }
 
+    public async planDownloadQuality(
+        item: IMusic.IMusicItem | IMusicItemSlim,
+    ): Promise<DownloadQualityPlan> {
+        if (
+            item.platform === LOCAL_PLUGIN_NAME ||
+            item.platform === KUGOU_CONCEPT_SOURCE ||
+            isRadioMedia(item)
+        ) {
+            return { kind: 'unavailable' };
+        }
+        const musicItem =
+            INTERNAL_SLIM_KEY in item
+                ? await musicSheetStore.getRawMusicItem(item.platform, String(item.id))
+                : (item as IMusic.IMusicItem);
+        if (!musicItem) return { kind: 'automatic' };
+        const options = readDownloadQualityOptions(musicItem);
+        if (!options.length) return { kind: 'automatic' };
+
+        const plugin = await this.pickDownloadPlugin(musicItem, { exactSource: true });
+        if (!plugin) return { kind: 'unavailable' };
+        const available = filterDownloadQualityOptions(options, plugin.lxQualities);
+        return available.length
+            ? { kind: 'selectable', musicItem, sourceHash: plugin.hash, options: available }
+            : { kind: 'unavailable' };
+    }
+
     public async addTask(params: IAddDownloadParams): Promise<IDownloadTask> {
         await this.refreshConfig();
         const data = await this.init();
@@ -439,15 +473,20 @@ class DownloadStore {
         if (musicItem.platform === KUGOU_CONCEPT_SOURCE) {
             throw new Error('酷狗概念版歌曲仅支持通过显式洛雪下载入口下载');
         }
+        if (params.strictQuality && (!params.sourceHash || !params.quality)) {
+            throw new Error('请重新选择下载音质');
+        }
         const { targetQuality, downloadPath } = this.resolveDownloadContext(params.quality);
 
         const platform = musicItem.platform;
         const musicId = String(musicItem.id);
 
         // M1: 已有活跃任务（pending/downloading/paused/error）→ 直接复用
-        const existingActive = data.tasks.find(
-            (t) => t.platform === platform && t.musicId === musicId && t.status !== 'completed',
-        );
+        const findActive = () =>
+            data.tasks.find(
+                (t) => t.platform === platform && t.musicId === musicId && t.status !== 'completed',
+            );
+        const existingActive = findActive();
         if (existingActive) return cloneTask(existingActive);
 
         // C1: 已下载 → 拒绝重复添加
@@ -455,10 +494,13 @@ class DownloadStore {
         if (existingDownload) {
             throw new Error('该歌曲已下载');
         }
+        const concurrentTask = findActive();
+        if (concurrentTask) return cloneTask(concurrentTask);
 
         const task = this.buildNewTask(musicItem, targetQuality, downloadPath, {
             sourceHash: params.sourceHash,
             kugouConcept: params.kugouConcept,
+            strictQuality: params.strictQuality,
         });
         data.tasks.push(task);
         this.file.scheduleSave();
@@ -550,36 +592,59 @@ class DownloadStore {
         return (this.taskGeneration.get(taskId) ?? 0) !== generation;
     }
 
+    private async pickDownloadPlugin(
+        musicItem: IMusic.IMusicItem,
+        { sourceHash, exactSource }: { sourceHash?: string | null; exactSource?: boolean },
+    ): Promise<IPlugin.IPluginDelegate | undefined> {
+        const pluginMod = (window as any)[PLUGIN_KEY];
+        if (!pluginMod) return;
+        const [plugins, activeSourceHash, pluginMeta] = await Promise.all([
+            pluginMod.getAllPlugins() as Promise<IPlugin.IPluginDelegate[]>,
+            pluginMod.getActiveSourceHash?.() ?? '',
+            pluginMod.getAllPluginMeta?.() ?? {},
+        ]);
+        const matching = plugins.filter(
+            (p) =>
+                p.supportedMethod?.includes('getMediaSource') &&
+                matchesPluginPlatform(p, musicItem.platform),
+        );
+        const enabled = (plugin: IPlugin.IPluginDelegate) =>
+            pluginMeta[plugin.hash]?.enabled !== false;
+        if (sourceHash) {
+            return matching.find(
+                (p) =>
+                    (p.hash === sourceHash || (!exactSource && p.sourceHash === sourceHash)) &&
+                    enabled(p),
+            );
+        }
+        return (
+            matching.find(
+                (p) => p.sourceHash === activeSourceHash && (!exactSource || enabled(p)),
+            ) ??
+            matching.find(enabled) ??
+            (exactSource ? undefined : matching[0])
+        );
+    }
+
     private async fetchMediaSource(
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
         strictQuality = false,
-        options: { sourceHash?: string | null } = {},
+        options: { sourceHash?: string | null; exactSource?: boolean } = {},
     ): Promise<IGetMediaSourceResult | null> {
         if (musicItem.platform === KUGOU_CONCEPT_SOURCE) {
             throw new Error('酷狗概念版歌曲仅支持通过显式洛雪下载入口下载');
         }
         const pluginMod = (window as any)[PLUGIN_KEY];
         if (!pluginMod) throw new Error('插件系统不可用');
-        const plugins = (await pluginMod.getAllPlugins()) as IPlugin.IPluginDelegate[];
-        const activeSourceHash = (await pluginMod.getActiveSourceHash?.()) ?? '';
-        const pluginMeta = (await pluginMod.getAllPluginMeta?.()) ?? {};
-        const matching = plugins.filter(
-            (p) =>
-                p.supportedMethod?.includes('getMediaSource') &&
-                matchesPluginPlatform(p, musicItem.platform),
-        );
-        const plugin = options.sourceHash
-            ? matching.find(
-                  (p) =>
-                      (p.hash === options.sourceHash || p.sourceHash === options.sourceHash) &&
-                      pluginMeta[p.hash]?.enabled !== false,
-              )
-            : (matching.find((p) => p.sourceHash === activeSourceHash) ??
-              matching.find((p) => pluginMeta[p.hash]?.enabled !== false) ??
-              matching[0]);
+        const plugin =
+            options.exactSource && !options.sourceHash
+                ? undefined
+                : await this.pickDownloadPlugin(musicItem, options);
         if (!plugin) {
-            if (options.sourceHash) throw new Error('所选音源不可用，请重新选择音源');
+            if (options.sourceHash || options.exactSource) {
+                throw new Error('所选音源不可用，请重新选择下载音质');
+            }
             throw new Error(`未找到平台插件：${musicItem.platform}`);
         }
         const fallbackMode = this.config['download.whenQualityMissing'] ?? 'lower';
@@ -589,6 +654,7 @@ class DownloadStore {
             quality,
             qualityOrder: strictQuality ? [quality] : QUALITY_KEYS,
             qualityFallbackOrder: fallbackMode === 'higher' ? 'higher' : 'lower',
+            ...(options.exactSource ? { exactSource: true } : {}),
             budgetMs: LX_DOWNLOAD_BUDGET_MS,
         })) as IGetMediaSourceResult | null;
     }
@@ -759,7 +825,8 @@ class DownloadStore {
         }
 
         // 2. 延迟获取媒体源（任务真正开始执行时才请求；失败自动重试一次，插件可能刚装好/处于瞬时空档）
-        const isStrict = this.config['download.whenQualityMissing'] === 'strict';
+        const isStrict =
+            task.strictQuality || this.config['download.whenQualityMissing'] === 'strict';
         const tried = this.triedQualities.get(task.id) ?? new Set<IMusic.IQualityKey>();
         this.triedQualities.set(task.id, tried);
         tried.add(task.quality);
@@ -775,11 +842,20 @@ class DownloadStore {
                         musicItem,
                         requestedQuality,
                         isStrict,
-                        { sourceHash: task.sourceHash },
+                        { sourceHash: task.sourceHash, exactSource: task.strictQuality },
                     );
+                    if (this.isStale(task.id, generation)) return;
                     if (source?.url) {
                         if (task.kugouConcept && source.quality !== requestedQuality) {
                             throw new Error(KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE);
+                        }
+                        if (
+                            task.strictQuality &&
+                            (source.quality !== requestedQuality ||
+                                (source.reportedQuality &&
+                                    source.reportedQuality !== requestedQuality))
+                        ) {
+                            throw new Error('音质不可用：音源返回的档位与所选音质不符');
                         }
                         if (source.quality && source.quality !== requestedQuality) {
                             tried.add(source.quality);
@@ -801,7 +877,9 @@ class DownloadStore {
                         }
                         task.mediaSource = safeStringify(source);
                     } else {
-                        sourceError = '插件未返回可用音源';
+                        sourceError = task.strictQuality
+                            ? '音质不可用：音源未返回所选档位，请重新选择下载音质'
+                            : '插件未返回可用音源';
                     }
                 } catch (err: any) {
                     sourceError = err?.message ?? String(err);
@@ -881,6 +959,16 @@ class DownloadStore {
 
             // 6. 扩展名推断 + 重名避让（排他占位）+ rename
             const ext = audioExtensionOf(head, result?.contentType ?? null);
+            if (
+                task.strictQuality &&
+                (task.quality === 'high' || task.quality === 'super') &&
+                (ext === '.mp3' || ext === '.aac')
+            ) {
+                await removePath(task.tempPath!);
+                task.downloadedBytes = 0;
+                task.totalBytes = 0;
+                throw new Error('音质不可用：收到有损音频，请重新选择下载音质');
+            }
             const finalPath = await this.resolveFinalPath(baseFilePath, ext);
             try {
                 await renamePath(task.tempPath!, finalPath);
@@ -937,7 +1025,8 @@ class DownloadStore {
             const isQualityUnavailable =
                 /HTTP (404|5\d{2})\b/.test(message) ||
                 message.includes('不是有效音频') ||
-                message.includes('加密格式');
+                message.includes('加密格式') ||
+                (task.strictQuality && message.includes('音质不可用'));
             if (isQualityUnavailable && !isStrict && musicItem) {
                 const fallbackMode = this.config['download.whenQualityMissing'] ?? 'lower';
                 const fallback = nextFallbackQuality(
@@ -1091,40 +1180,60 @@ class DownloadStore {
         this.emitTaskEvent({ task: cloneTask(task), type: 'status-changed' });
     }
 
-    private async prepareTaskForRetry(task: IDownloadTask): Promise<void> {
-        // 仅当上次因内容损坏/加密/音质冲突失败时清理临时文件；其余网络中断保留断点以支持续传
-        if (task.tempPath && shouldDiscardTempOnRetry(task.error)) {
-            await removePath(task.tempPath);
-            task.downloadedBytes = 0;
-            task.totalBytes = 0;
+    private async prepareTaskForRetry(
+        task: IDownloadTask,
+        options?: IRetryDownloadOptions,
+    ): Promise<boolean> {
+        if (task.status !== 'error' || this.retryingTasks.has(task.id)) return false;
+        const generation = this.taskGeneration.get(task.id) ?? 0;
+        this.retryingTasks.add(task.id);
+        try {
+            const changed =
+                (options?.quality && options.quality !== task.quality) ||
+                (options?.sourceHash && options.sourceHash !== task.sourceHash);
+            // 更换音质或音源不能续写旧文件。同源同档的传输故障保留有效断点。
+            if (task.tempPath && (changed || shouldDiscardTempOnRetry(task.error))) {
+                try {
+                    await removePath(
+                        task.tempPath,
+                        !(task.strictQuality || options?.strictQuality),
+                    );
+                } catch {
+                    if (options?.strictQuality) {
+                        throw new Error('无法清理旧下载断点，请检查下载目录后重试');
+                    }
+                    return false;
+                }
+                if (this.isStale(task.id, generation)) return false;
+                task.downloadedBytes = 0;
+                task.totalBytes = 0;
+            }
+            if (options?.quality) task.quality = options.quality;
+            if (options?.sourceHash) task.sourceHash = options.sourceHash;
+            if (options?.strictQuality) task.strictQuality = true;
+
+            this.triedQualities.delete(task.id);
+            this.transportRetries.delete(task.id);
+            task.mediaSource = null;
+            task.status = 'pending';
+            task.error = null;
+            task.expiredRetry = false;
+            task.updatedAt = Date.now();
+            return true;
+        } finally {
+            this.retryingTasks.delete(task.id);
         }
-        this.triedQualities.delete(task.id);
-        this.transportRetries.delete(task.id);
-        task.mediaSource = null;
-        task.status = 'pending';
-        task.error = null;
-        task.expiredRetry = false;
-        task.updatedAt = Date.now();
     }
 
     public async retryTask(taskId: string, options?: IRetryDownloadOptions): Promise<void> {
         const data = await this.init();
         const task = data.tasks.find((t) => t.id === taskId);
         if (!task || task.status !== 'error') return;
-
-        await this.prepareTaskForRetry(task);
-        const prevQuality = task.quality;
-        const prevSourceHash = task.sourceHash;
-        if (options?.quality) task.quality = options.quality;
-        if (options?.sourceHash) task.sourceHash = options.sourceHash;
-        if (
-            (options?.quality && options.quality !== prevQuality) ||
-            (options?.sourceHash && options.sourceHash !== prevSourceHash)
-        ) {
-            if (task.tempPath) await removePath(task.tempPath);
-            task.downloadedBytes = 0;
-            task.totalBytes = 0;
+        if (options?.strictQuality && (!options.sourceHash || !options.quality)) {
+            throw new Error('请重新选择下载音质');
         }
+
+        if (!(await this.prepareTaskForRetry(task, options))) return;
         this.file.scheduleSave();
         this.enqueueTask(taskId);
         this.emitTaskEvent({ task: cloneTask(task), type: 'status-changed' });
@@ -1136,7 +1245,7 @@ class DownloadStore {
         if (failedTasks.length === 0) return;
 
         for (const task of failedTasks) {
-            await this.prepareTaskForRetry(task);
+            if (!(await this.prepareTaskForRetry(task))) continue;
             if (!this.pendingQueue.includes(task.id)) {
                 this.pendingQueue.push(task.id);
             }

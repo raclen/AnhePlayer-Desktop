@@ -377,7 +377,9 @@ export function cleanLxUrl(raw?: string | null): string | undefined {
     if (!value || value.length > 2048) return undefined;
     try {
         const url = new URL(value);
-        if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) return value;
+        if (url.protocol === 'https:' && url.hostname && !url.username && !url.password) {
+            return value;
+        }
     } catch {
         // 非标准 URL 不参与同步。
     }

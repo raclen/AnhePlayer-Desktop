@@ -1,15 +1,13 @@
-import { useCallback, useRef, type HTMLAttributes, type ReactNode } from 'react';
+import { useCallback, type HTMLAttributes, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, CircleCheckBig, LoaderCircle, CircleAlert } from 'lucide-react';
 import { cn } from '@common/cn';
 import { isRadioMedia } from '@common/radioBrowser';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
-import downloadManager, {
-    useMusicDownloaded,
-    useMusicDownloadTask,
-} from '@infra/downloadManager/renderer';
+import { useMusicDownloaded, useMusicDownloadTask } from '@infra/downloadManager/renderer';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import { requestSingleDownload } from './requestSingleDownload';
 import './index.scss';
 
 /** DownloadButton 尺寸预设 */
@@ -60,27 +58,12 @@ export function DownloadButton({
         taskStatus === 'pending' || taskStatus === 'downloading' || taskStatus === 'paused';
     const isCompleted = !isError && !isDownloading && (isLocal || downloaded !== null);
     const isInactive = isCompleted || isDownloading;
-    const lockRef = useRef(false);
-
     const handleClick = useCallback(
-        async (e: React.MouseEvent) => {
+        (e: React.MouseEvent) => {
             e.stopPropagation();
-            if (isInactive || lockRef.current) return;
-            lockRef.current = true;
-
-            try {
-                if (isError) {
-                    await downloadManager.retryByMusicItem(musicItem);
-                } else {
-                    await downloadManager.addTask({ musicItem });
-                }
-            } catch (e) {
-                console.error('[DownloadButton] download failed:', e);
-            } finally {
-                lockRef.current = false;
-            }
+            if (!isInactive) void requestSingleDownload(musicItem);
         },
-        [isInactive, isError, musicItem],
+        [isInactive, musicItem],
     );
 
     // 酷狗概念版不走通用下载链路，由页面按钮或右键菜单显式使用洛雪下载。

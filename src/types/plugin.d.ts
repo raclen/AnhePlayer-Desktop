@@ -7,6 +7,8 @@ declare namespace IPlugin {
         userAgent?: string;
         /** 音质 */
         quality?: IMusic.IQualityKey;
+        /** 洛雪脚本明确报告的档位，不等同于文件实测 */
+        reportedQuality?: IMusic.IQualityKey;
     }
 
     export interface ISearchResult<T extends IMedia.SupportMediaType> {

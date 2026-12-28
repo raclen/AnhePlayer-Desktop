@@ -316,6 +316,9 @@ function createStoreHarness({
     header = [0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0],
     plugins = [],
     pluginMeta = {},
+    activeSourceHash = '',
+    readRawMusic = async () => null,
+    removeFile = (files, file) => files.delete(file),
     callPluginMethod = async () => null,
     getMediaSource = null,
     downloadFile = null,
@@ -345,6 +348,7 @@ function createStoreHarness({
         getLyric,
         getAllPlugins: async () => plugins,
         getAllPluginMeta: async () => pluginMeta,
+        getActiveSourceHash: async () => activeSourceHash,
         callPluginMethod,
         ...(getMediaSource ? { getMediaSource } : {}),
     };
@@ -361,7 +365,7 @@ function createStoreHarness({
         './musicSheetStore': {
             musicSheetStore: {
                 addMusicToDownloaded: async () => {},
-                getRawMusicItem: async () => null,
+                getRawMusicItem: readRawMusic,
             },
         },
         './tauriFs': {
@@ -374,7 +378,7 @@ function createStoreHarness({
                 return true;
             },
             readFileHead: async (file) => files.get(file),
-            removePath: async (file) => files.delete(file),
+            removePath: async (file) => removeFile(files, file),
             renamePath: async (from, to) => {
                 assert.ok(files.has(from), `内存文件不存在: ${from}`);
                 files.set(to, files.get(from));
@@ -583,6 +587,231 @@ test('下载阶段遇 HTTP 404 时按策略自动降档重取流，且请求头�
     assert.equal('user-agent' in downloadCalls[0].headers, false);
     assert.equal(h.task.quality, 'low');
     assert.equal(h.events.at(-1).type, 'completed');
+});
+
+const mediaPlugin = (hash, lxQualities) => ({
+    platform: 'kg',
+    lxSourceKey: 'kg',
+    hash,
+    sourceHash: `package-${hash}`,
+    supportedMethod: ['getMediaSource'],
+    lxQualities,
+});
+
+test('选质预览补全精简歌曲，仅使用当前下载插件的已声明档位且不取流', async () => {
+    const full = { ...song, types: [{ type: '320k' }, { type: 'flac', size: 1000 }] };
+    const h = createStoreHarness({
+        activeSourceHash: 'package-selected',
+        plugins: [mediaPlugin('earlier', ['320k']), mediaPlugin('selected', ['flac'])],
+        readRawMusic: async (platform, id) => {
+            assert.equal(platform, song.platform);
+            assert.equal(id, String(song.id));
+            return full;
+        },
+        getMediaSource: () => assert.fail('预览不能请求音频地址'),
+    });
+    assert.deepEqual(await h.store.planDownloadQuality({ ...song, $slim: true }), {
+        kind: 'selectable',
+        musicItem: full,
+        sourceHash: 'selected',
+        options: [{ quality: 'high', size: 1000 }],
+    });
+    assert.deepEqual(await h.store.planDownloadQuality({ ...song, types: [{ type: '320k' }] }), {
+        kind: 'unavailable',
+    });
+    assert.deepEqual(await h.store.planDownloadQuality({ ...song, types: [{ type: '128k' }] }), {
+        kind: 'automatic',
+    });
+    assert.deepEqual(h.events, []);
+});
+
+test('显式选质入队后固定插件和档位，下载 404 不降档', async () => {
+    const requested = [];
+    const h = createStoreHarness({
+        activeSourceHash: 'package-other',
+        plugins: [mediaPlugin('other', ['320k']), mediaPlugin('chosen', ['flac'])],
+        getMediaSource: async (params) => {
+            requested.push(params);
+            return { url: 'https://example.invalid/stream', quality: params.quality };
+        },
+        downloadFile: async () => {
+            throw new Error('HTTP 404');
+        },
+    });
+    h.store.file.data.tasks.length = 0;
+    const enqueued = [];
+    h.store.enqueueTask = (id) => enqueued.push(id);
+    const task = await h.store.addTask({
+        musicItem: song,
+        quality: 'high',
+        strictQuality: true,
+        sourceHash: 'chosen',
+    });
+    assert.equal(task.strictQuality, true);
+    assert.equal(task.sourceHash, 'chosen');
+    await h.store.runTask(h.store.file.data.tasks[0], 0);
+    assert.deepEqual(enqueued, [task.id]);
+    assert.deepEqual(
+        requested.map(({ hash, quality, qualityOrder, exactSource }) => [
+            hash,
+            quality,
+            qualityOrder,
+            exactSource,
+        ]),
+        [['chosen', 'high', ['high'], true]],
+    );
+    assert.equal(h.events.at(-1).task.quality, 'high');
+    assert.match(h.events.at(-1).task.error, /HTTP 404/);
+    assert.equal(h.downloads.length, 0);
+});
+
+test('所选插件被禁用时不使用其他插件', async () => {
+    const h = createStoreHarness({
+        plugins: [mediaPlugin('other', ['flac']), mediaPlugin('chosen', ['flac'])],
+        pluginMeta: { chosen: { enabled: false } },
+        getMediaSource: () => assert.fail('不能改用其他插件取流'),
+    });
+    Object.assign(h.task, {
+        strictQuality: true,
+        quality: 'high',
+        sourceHash: 'chosen',
+        mediaSource: null,
+    });
+    await h.store.runTask(h.task, 0);
+    assert.equal(h.task.status, 'error');
+    assert.match(h.task.error, /所选音源不可用/);
+});
+
+test('音源明确报告了不同档位时不进入下载阶段', async () => {
+    let transfers = 0;
+    const h = createStoreHarness({
+        plugins: [mediaPlugin('chosen', ['flac'])],
+        getMediaSource: async () => ({
+            quality: 'high',
+            reportedQuality: 'standard',
+            url: 'https://example.invalid/stream',
+        }),
+        downloadFile: async () => {
+            transfers++;
+        },
+    });
+    Object.assign(h.task, {
+        strictQuality: true,
+        quality: 'high',
+        sourceHash: 'chosen',
+        mediaSource: null,
+    });
+    await h.store.runTask(h.task, 0);
+    assert.equal(transfers, 0);
+    assert.equal(h.task.status, 'error');
+    assert.match(h.task.error, /档位与所选音质不符/);
+});
+
+test('显式 FLAC 任务不把返回的 MP3 入库，旧任务保持原有处理', async () => {
+    const h = createStoreHarness({ header: [0xff, 0xfb, 0x90, 0x00], contentType: 'audio/flac' });
+    h.task.strictQuality = true;
+    h.task.quality = 'high';
+    await h.store.runTask(h.task, 0);
+    assert.equal(h.files.size, 0);
+    assert.equal(h.downloads.length, 0);
+    assert.equal(h.task.status, 'error');
+    assert.match(h.task.error, /收到有损音频/);
+    assert.equal(h.task.quality, 'high');
+
+    const legacy = createStoreHarness();
+    legacy.task.quality = 'high';
+    await legacy.store.runTask(legacy.task, 0);
+    assert.equal(legacy.downloads.length, 1);
+});
+
+test('显式 FLAC 成功时按文件头保存，并保留用户选择的档位', async () => {
+    const h = createStoreHarness({
+        plugins: [mediaPlugin('chosen', ['flac'])],
+        contentType: 'application/octet-stream',
+        header: [0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0],
+        getMediaSource: async () => ({
+            url: 'https://example.invalid/stream',
+            quality: 'high',
+        }),
+    });
+    Object.assign(h.task, {
+        strictQuality: true,
+        quality: 'high',
+        sourceHash: 'chosen',
+        mediaSource: null,
+    });
+    await h.store.runTask(h.task, 0);
+    assert.equal(h.events.at(-1).type, 'completed');
+    assert.match(h.events.at(-1).task.filePath, /\.flac$/);
+    assert.equal(h.downloads[0].downloadData.quality, 'high');
+});
+
+test('重选音质或更换音源丢弃断点，重试同源同档保留有效文件', async () => {
+    const h = createStoreHarness();
+    h.store.enqueueTask = () => {};
+    h.store.pump = async () => {};
+    Object.assign(h.task, {
+        strictQuality: true,
+        status: 'error',
+        quality: 'high',
+        sourceHash: 'chosen',
+        error: '网络异常',
+        downloadedBytes: 4,
+    });
+    h.files.set(h.task.tempPath, Uint8Array.of(0x66, 0x4c, 0x61, 0x43));
+    await h.store.retryAllFailed();
+    assert.equal(h.files.has(h.task.tempPath), true);
+    assert.equal(h.task.downloadedBytes, 4);
+    assert.equal(h.task.sourceHash, 'chosen');
+    assert.equal(h.task.quality, 'high');
+    assert.equal(h.task.strictQuality, true);
+
+    h.task.status = 'error';
+    await h.store.retryTask(h.task.id, {
+        sourceHash: 'another',
+        quality: 'high',
+        strictQuality: true,
+    });
+    assert.equal(h.files.has(h.task.tempPath), false);
+    assert.equal(h.task.downloadedBytes, 0);
+    assert.equal(h.task.sourceHash, 'another');
+
+    h.task.status = 'error';
+    h.files.set(h.task.tempPath, Uint8Array.of(0x66, 0x4c, 0x61, 0x43));
+    await h.store.retryTask(h.task.id, {
+        sourceHash: 'another',
+        quality: 'standard',
+        strictQuality: true,
+    });
+    assert.equal(h.files.has(h.task.tempPath), false);
+    assert.equal(h.task.quality, 'standard');
+});
+
+test('无法清理旧断点时拒绝换档，不向旧文件续写', async () => {
+    const h = createStoreHarness({
+        removeFile: () => {
+            throw new Error('fixture: 文件已锁定');
+        },
+    });
+    h.store.enqueueTask = () => assert.fail('断点未清理不应入队');
+    Object.assign(h.task, {
+        strictQuality: true,
+        status: 'error',
+        quality: 'high',
+        sourceHash: 'chosen',
+        error: '网络异常',
+        downloadedBytes: 4,
+    });
+    await assert.rejects(
+        h.store.retryTask(h.task.id, {
+            sourceHash: 'chosen',
+            quality: 'standard',
+            strictQuality: true,
+        }),
+        /无法清理旧下载断点/,
+    );
+    assert.equal(h.task.quality, 'high');
+    assert.equal(h.task.status, 'error');
 });
 
 test('网络中断失败手动重试保留有效断点，内容损坏失败清理临时文件', async () => {

@@ -180,3 +180,30 @@ test('音源记录不携带未知字段', () => {
     assert.equal(parsed.entries[0].value.cookie, undefined);
     assert.deepEqual(Object.keys(parsed.entries[0].value).sort(), ['addedAt', 'name', 'script']);
 });
+
+test('洛雪更新地址仅接受无凭据的 HTTPS 链接', () => {
+    assert.equal(sync.cleanLxUrl('https://example.com/a.js'), 'https://example.com/a.js');
+    assert.equal(sync.cleanLxUrl('http://example.com/a.js'), undefined);
+    assert.equal(sync.cleanLxUrl('https://user:pass@example.com/a.js'), undefined);
+    assert.equal(sync.cleanLxUrl('https://user@example.com/a.js'), undefined);
+    assert.equal(sync.cleanLxUrl('javascript:alert(1)'), undefined);
+    const script = 'body';
+    const hashKey = `hash:${sync.stableHash(script)}`;
+    assert.equal(
+        sync.lxIdentityKey('自定义音源', undefined, 'http://example.com/a.js', script),
+        hashKey,
+    );
+    assert.equal(
+        sync.lxIdentityKey('自定义音源', undefined, 'https://user:pass@example.com/a.js', script),
+        hashKey,
+    );
+    const entry = sync.makeLxEntry({
+        key: '',
+        name: '音源',
+        script,
+        url: 'http://example.com/a.js',
+        addedAt: 1,
+    });
+    assert.equal(entry.value.url, undefined);
+    assert.equal(entry.value.script, script);
+});

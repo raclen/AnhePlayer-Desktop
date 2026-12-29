@@ -1,0 +1,178 @@
+.l-player-background-picker {
+    position: relative;
+    z-index: 1;
+
+    &__trigger,
+    &__option {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        color: var(--color-text-primary);
+        cursor: pointer;
+
+        &:focus-visible {
+            outline: none;
+            box-shadow: var(--focus-ring);
+        }
+    }
+
+    &__trigger {
+        min-height: var(--size-control-md);
+        padding-inline: var(--space-3);
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-pill);
+        background: var(--color-fill-neutral);
+        font-size: var(--text-caption-size);
+
+        &:hover,
+        &[aria-expanded='true'] {
+            background: var(--color-fill-neutral-hover);
+        }
+    }
+
+    &__trigger-swatch {
+        width: 12px;
+        height: 12px;
+        flex: 0 0 12px;
+        border: 1px solid var(--color-border-strong);
+        border-radius: var(--radius-pill);
+        background: var(--color-bg-fullscreen);
+    }
+
+    &__options {
+        &[hidden] {
+            display: none;
+        }
+
+        position: absolute;
+        inset-block-start: calc(100% + var(--space-2));
+        inset-inline-end: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 13rem;
+        padding: var(--space-2);
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-artwork);
+        background: var(--color-bg-placeholder);
+        box-shadow: var(--shadow-lg);
+    }
+
+    &__option {
+        width: 100%;
+        min-height: var(--size-control-md);
+        padding: var(--space-2);
+        border-radius: var(--radius-control);
+        text-align: start;
+
+        &:hover {
+            background: var(--color-fill-neutral-hover);
+        }
+
+        &[aria-pressed='true'] {
+            background: var(--color-fill-neutral);
+            color: var(--color-text-brand);
+        }
+    }
+
+    &__swatch {
+        width: 20px;
+        height: 20px;
+        flex: 0 0 20px;
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-pill);
+
+        &--theme {
+            background: conic-gradient(
+                from 45deg,
+                var(--color-bg-fullscreen) 0 50%,
+                var(--color-fill-brand) 50% 100%
+            );
+        }
+
+        &--light {
+            background: rgb(255, 255, 255);
+        }
+
+        &--dark {
+            background: rgb(9, 9, 11);
+        }
+
+        &--monet {
+            background: conic-gradient(
+                from 220deg,
+                rgb(244, 114, 182),
+                rgb(167, 139, 250),
+                rgb(56, 189, 248),
+                rgb(52, 211, 153),
+                rgb(251, 191, 36),
+                rgb(244, 114, 182)
+            );
+        }
+    }
+
+    &__label {
+        flex: 1;
+        font-size: var(--text-body-size);
+        font-weight: var(--font-weight-medium);
+        white-space: nowrap;
+    }
+
+    &__divider {
+        height: 1px;
+        margin: var(--space-1) 0;
+        background: var(--color-border-subtle);
+    }
+
+    &__custom {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-height: var(--size-control-md);
+        padding: var(--space-2);
+        border-radius: var(--radius-control);
+        color: var(--color-text-primary);
+        cursor: pointer;
+        transition: background-color var(--duration-fast) var(--ease-standard);
+
+        &:hover {
+            background: var(--color-fill-neutral-hover);
+        }
+
+        &.is-active {
+            background: var(--color-fill-neutral);
+            color: var(--color-text-brand);
+        }
+
+        &:focus-within {
+            box-shadow: var(--focus-ring);
+        }
+    }
+
+    &__custom-value {
+        font-size: var(--text-caption-size);
+        color: var(--color-text-secondary);
+        font-variant-numeric: tabular-nums;
+    }
+
+    &__color-input {
+        flex: 0 0 24px;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-control);
+        background: none;
+        cursor: pointer;
+        appearance: none;
+
+        &::-webkit-color-swatch-wrapper {
+            padding: 0;
+        }
+
+        &::-webkit-color-swatch {
+            border: none;
+            border-radius: calc(var(--radius-control) - 1px);
+        }
+    }
+}

@@ -1,5 +1,6 @@
 pub mod app_config;
 pub mod audio_tag;
+pub mod cookie_store;
 pub mod desktop_media;
 pub mod diagnostics;
 pub mod dialog;

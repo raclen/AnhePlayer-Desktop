@@ -616,17 +616,14 @@ pub async fn netease_logout(app: AppHandle, window: WebviewWindow) -> Result<(),
         let _ = window.destroy();
     }
 
-    let cookies = read_cookies(&app).await?;
     let window = main_window(&app)?;
-    tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
-        for cookie in cookies {
-            window.delete_cookie(cookie)?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| "退出网易云账号失败".to_string())?
-    .map_err(|_| "退出网易云账号失败".to_string())?;
+    super::cookie_store::delete_cookies(&window, &[NETEASE_ORIGIN], None)
+        .await
+        .map_err(|_| "退出网易云账号失败".to_string())?;
+    let remaining = read_cookies(&app).await?;
+    if is_logged_in(app.state::<NeteaseState>().salt(), &remaining) {
+        return Err("退出网易云账号失败".to_string());
+    }
     Ok(())
 }
 

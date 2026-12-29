@@ -1696,23 +1696,28 @@ pub async fn qq_logout(app: AppHandle, window: WebviewWindow) -> Result<(), Stri
     };
     close_login_window(&app).await?;
 
-    let scopes = read_cookie_scopes(&app, true).await?;
+    let urls: Vec<&str> = QQ_MUSIC_COOKIE_URLS
+        .iter()
+        .copied()
+        .chain(Some("https://qq.com/"))
+        .collect();
+    let names: Vec<&str> = AUTH_COOKIES
+        .iter()
+        .copied()
+        .chain(LOGOUT_EXTRA_COOKIES.iter().copied())
+        .collect();
     let window = main_window(&app)?;
-    let auth_cookies = scopes.into_iter().flatten().filter(|cookie| {
-        AUTH_COOKIES.iter().any(|name| *name == cookie.name())
-            || LOGOUT_EXTRA_COOKIES
-                .iter()
-                .any(|name| *name == cookie.name())
-    });
-    tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
-        for cookie in auth_cookies {
-            window.delete_cookie(cookie)?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| "退出 QQ 音乐账号失败".to_string())?
-    .map_err(|_| "退出 QQ 音乐账号失败".to_string())?;
+    super::cookie_store::delete_cookies(&window, &urls, Some(&names))
+        .await
+        .map_err(|_| "退出 QQ 音乐账号失败".to_string())?;
+    let remaining = read_cookie_scopes(&app, false).await?;
+    if remaining.into_iter().flatten().any(|cookie| {
+        AUTH_COOKIES
+            .iter()
+            .any(|name| *name == cookie.name())
+    }) {
+        return Err("退出 QQ 音乐账号失败".to_string());
+    }
     Ok(())
 }
 

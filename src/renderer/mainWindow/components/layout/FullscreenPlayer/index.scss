@@ -3,24 +3,7 @@
 // ============================================================================
 
 .l-fullscreen-player {
-    // 全局语义颜色覆盖，确保全屏播放器在任何主题下都使用深色调
-    --color-bg-fullscreen: rgb(9, 9, 11);
-    --color-bg-overlay: rgba(0, 0, 0, 0.6);
-    --color-bg-placeholder: rgb(39, 39, 42);
-
-    --color-fill-neutral: rgba(255, 255, 255, 0.1);
-    --color-fill-neutral-hover: rgba(255, 255, 255, 0.16);
-    --color-fill-neutral-active: rgba(255, 255, 255, 0.2);
-    --color-fill-subtle-hover: rgba(255, 255, 255, 0.1);
-
-    --color-text-primary: rgb(255, 255, 255);
-    --color-text-secondary: rgb(161, 161, 170);
-    --color-text-muted: rgba(255, 255, 255, 0.6);
-    --color-text-placeholder: rgba(255, 255, 255, 0.5);
-    --color-text-disabled: rgba(255, 255, 255, 0.3);
-
-    --color-border-default: rgba(255, 255, 255, 0.08);
-
+    // 语义颜色继承主题 token；浅色/深色/自定义/封面取色模式由根节点内联变量覆盖
     position: fixed;
     inset: 0;
     z-index: var(--z-fullscreen);
@@ -31,6 +14,7 @@
     background-color: var(--color-bg-fullscreen);
     // 全屏播放器 portal 到 body，不经过 .l-app-shell 裁切，需自己跟随窗口圆角
     border-radius: var(--window-radius, 0px);
+    transition: background-color var(--duration-slow) var(--ease-standard);
 
     // ── 动态模糊背景 ──
 
@@ -47,17 +31,27 @@
         filter: blur(var(--blur-ambient));
         opacity: var(--opacity-ambient);
         transform: scale(1.1);
+        transition: opacity var(--duration-slow) var(--ease-standard);
     }
 
+    // 用蒙版让遮罩色跟随 --color-bg-fullscreen，切换主题/背景色时可平滑过渡
     &__bg-overlay {
         position: absolute;
         inset: 0;
-        background: linear-gradient(
+        background-color: var(--color-bg-fullscreen);
+        -webkit-mask-image: linear-gradient(
             to bottom,
             rgba(0, 0, 0, 0.2),
             rgba(0, 0, 0, 0.4) 50%,
             rgba(0, 0, 0, 0.8)
         );
+        mask-image: linear-gradient(
+            to bottom,
+            rgba(0, 0, 0, 0.2),
+            rgba(0, 0, 0, 0.4) 50%,
+            rgba(0, 0, 0, 0.8)
+        );
+        transition: background-color var(--duration-slow) var(--ease-standard);
     }
 
     // ── Header ──
@@ -74,6 +68,15 @@
     &__drag-region {
         position: absolute;
         inset: 0;
+    }
+
+    &__header-actions {
+        position: relative;
+        z-index: 1;
+        margin-inline-start: auto;
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
     }
 
     &__close-btn {
@@ -190,6 +193,7 @@
         -webkit-line-clamp: 3;
         -webkit-box-orient: vertical;
         overflow: hidden;
+        transition: color var(--duration-slow) var(--ease-standard);
     }
 
     &__song-artist {
@@ -200,6 +204,7 @@
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
         overflow: hidden;
+        transition: color var(--duration-slow) var(--ease-standard);
     }
 
     &__dot {
@@ -505,7 +510,7 @@
         overflow-y: auto;
         overscroll-behavior: contain;
         border-radius: var(--radius-modal);
-        background-color: var(--color-bg-overlay);
+        background-color: var(--color-bg-popover);
         border: 1px solid var(--color-border-default);
         -webkit-backdrop-filter: blur(var(--blur-xl));
         backdrop-filter: blur(var(--blur-xl));

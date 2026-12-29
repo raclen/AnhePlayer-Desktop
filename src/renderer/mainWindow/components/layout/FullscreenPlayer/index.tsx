@@ -2,7 +2,7 @@
 // FullscreenPlayer — 全屏播放详情页
 // ============================================================================
 
-import { useState, useEffect, useCallback, useRef, memo } from 'react';
+import { useState, useEffect, useCallback, useRef, memo, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, MoreHorizontal, Languages, ListMusic } from 'lucide-react';
@@ -22,7 +22,7 @@ import {
 import { useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import { currentLyricAtom, currentMusicAtom } from '@renderer/mainWindow/core/trackPlayer/store';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
-import { syncKV, type PlayerViewStyle } from '@renderer/common/kvStore';
+import { syncKV, type PlayerBackgroundMode, type PlayerViewStyle } from '@renderer/common/kvStore';
 import {
     queueDrawerOpenAtom,
     toggleQueueDrawer,
@@ -36,6 +36,15 @@ import LyricSettingsPopover from './LyricSettingsPopover';
 import PlaybackControls from './PlaybackControls';
 import PlayerArtwork from './PlayerArtwork';
 import PlayerStylePicker from './PlayerStylePicker';
+import PlayerBackgroundPicker from './PlayerBackgroundPicker';
+import { extractDominantColor } from './artworkColorExtractor';
+import {
+    buildPlayerBackgroundStyle,
+    DEFAULT_CUSTOM_BACKGROUND_COLOR,
+    normalizeHexColor,
+    normalizePlayerBackgroundMode,
+    type RGB,
+} from './playerBackgroundPalette';
 import './index.scss';
 
 // ─── 动画配置 ───
@@ -76,6 +85,33 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
         setViewStyle(style);
         syncKV.set('player.viewStyle', style);
     }, []);
+
+    // 背景设置：默认跟随主题，可选固定浅色/深色、封面取色或自定义颜色
+    const [backgroundMode, setBackgroundMode] = useState<PlayerBackgroundMode>(() =>
+        normalizePlayerBackgroundMode(syncKV.get('player.backgroundMode')),
+    );
+    const [customBackgroundColor, setCustomBackgroundColor] = useState<string>(() => {
+        return (
+            normalizeHexColor(syncKV.get('player.backgroundCustomColor')) ??
+            DEFAULT_CUSTOM_BACKGROUND_COLOR
+        );
+    });
+    const [monetColor, setMonetColor] = useState<RGB | null>(null);
+
+    const handleBackgroundChange = useCallback(
+        (mode: PlayerBackgroundMode, customColor?: string) => {
+            const nextMode = normalizePlayerBackgroundMode(mode);
+            setBackgroundMode(nextMode);
+            syncKV.set('player.backgroundMode', nextMode);
+            if (customColor !== undefined) {
+                const nextColor = normalizeHexColor(customColor);
+                if (!nextColor) return;
+                setCustomBackgroundColor(nextColor);
+                syncKV.set('player.backgroundCustomColor', nextColor);
+            }
+        },
+        [],
+    );
 
     // 歌词设置状态
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -155,6 +191,28 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
           (resolvedSubsonicArtwork?.ref === rawArtwork ? resolvedSubsonicArtwork.url : undefined))
         : rawArtwork;
 
+    // 封面取色：仅在封面取色模式下解析当前封面；换歌时自动重算，旧色保持到新色就绪
+    useEffect(() => {
+        if (!open || backgroundMode !== 'monet' || !artworkSrc) return;
+        const controller = new AbortController();
+        void extractDominantColor(artworkSrc, controller.signal).then((color) => {
+            if (!controller.signal.aborted) {
+                setMonetColor(color);
+            }
+        });
+        return () => controller.abort();
+    }, [open, backgroundMode, artworkSrc]);
+
+    const backgroundStyle = useMemo(
+        () =>
+            buildPlayerBackgroundStyle(
+                backgroundMode,
+                customBackgroundColor,
+                backgroundMode === 'monet' && artworkSrc ? monetColor : null,
+            ),
+        [backgroundMode, customBackgroundColor, artworkSrc, monetColor],
+    );
+
     // 歌词状态（翻译可用性）
     const hasTranslation = useAtomValue(hasLyricTranslationAtom);
 
@@ -189,6 +247,8 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                         'l-fullscreen-player',
                         activeStyle !== 'classic' && `l-fullscreen-player--${activeStyle}`,
                     )}
+                    style={backgroundStyle}
+                    data-background-mode={backgroundMode}
                     variants={overlayVariants}
                     initial="hidden"
                     animate="visible"
@@ -220,9 +280,16 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                         >
                             <ChevronDown size={32} />
                         </button>
-                        {canSelectStyle && (
-                            <PlayerStylePicker value={viewStyle} onChange={handleStyleChange} />
-                        )}
+                        <div className="l-fullscreen-player__header-actions">
+                            {canSelectStyle && (
+                                <PlayerStylePicker value={viewStyle} onChange={handleStyleChange} />
+                            )}
+                            <PlayerBackgroundPicker
+                                value={backgroundMode}
+                                customColor={customBackgroundColor}
+                                onChange={handleBackgroundChange}
+                            />
+                        </div>
                     </div>
 
                     {/* 同一套播控留在原节点，风格只改变封面、歌词与布局。 */}

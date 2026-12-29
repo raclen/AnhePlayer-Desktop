@@ -16,6 +16,8 @@ import type { IRadioStation } from '@common/radioBrowser';
 
 export type PlayerViewStyle = 'classic' | 'vinyl' | 'lyric-stage';
 
+export type PlayerBackgroundMode = 'theme' | 'light' | 'dark' | 'monet' | 'custom';
+
 /** 同步 KV Schema（localStorage） */
 export interface ISyncKVSchema {
     'player.volume': number;
@@ -28,6 +30,8 @@ export interface ISyncKVSchema {
     'player.lyricLineSpacing': number;
     'player.showLyricTranslation': boolean;
     'player.viewStyle': PlayerViewStyle;
+    'player.backgroundMode': PlayerBackgroundMode;
+    'player.backgroundCustomColor': string;
     'search.history': string[];
     'recommendSheets.tagHistory': Record<string, IMedia.IUnique[]>;
     /** 用户选择跳过的软件更新版本号 */

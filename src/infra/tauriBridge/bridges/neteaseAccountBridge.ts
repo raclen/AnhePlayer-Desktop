@@ -173,10 +173,19 @@ export function registerNeteaseAccountBridge(): void {
             accountVersion++;
             signingOut = true;
             core.clearCache();
-            emit(disconnected);
             try {
                 await tauriInvoke('netease_logout');
+                signingOut = false;
+                core.clearCache();
+                emit(disconnected);
                 return true;
+            } catch (error) {
+                // 原生删除失败时不能把前端停在“已退出”的假状态；重新读取真实
+                // Cookie 会话，让页面保留旧账号或明确显示暂时不可用。
+                signingOut = false;
+                core.clearCache();
+                emit(await getStatus(true));
+                throw error;
             } finally {
                 signingOut = false;
             }

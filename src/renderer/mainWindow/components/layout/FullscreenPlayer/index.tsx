@@ -2,7 +2,7 @@
 // FullscreenPlayer — 全屏播放详情页
 // ============================================================================
 
-import { useState, useEffect, useCallback, useRef, memo } from 'react';
+import { useState, useEffect, useCallback, useRef, memo, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, MoreHorizontal, Languages, ListMusic } from 'lucide-react';
@@ -22,7 +22,7 @@ import {
 import { useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import { currentLyricAtom, currentMusicAtom } from '@renderer/mainWindow/core/trackPlayer/store';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
-import { syncKV, type PlayerViewStyle } from '@renderer/common/kvStore';
+import { syncKV, type PlayerBackgroundMode, type PlayerViewStyle } from '@renderer/common/kvStore';
 import {
     queueDrawerOpenAtom,
     toggleQueueDrawer,
@@ -36,6 +36,7 @@ import LyricSettingsPopover from './LyricSettingsPopover';
 import PlaybackControls from './PlaybackControls';
 import PlayerArtwork from './PlayerArtwork';
 import PlayerStylePicker from './PlayerStylePicker';
+import { useCoverPalette } from './useCoverPalette';
 import './index.scss';
 
 // ─── 动画配置 ───
@@ -75,6 +76,16 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
     const handleStyleChange = useCallback((style: PlayerViewStyle) => {
         setViewStyle(style);
         syncKV.set('player.viewStyle', style);
+    }, []);
+
+    const [backgroundMode, setBackgroundMode] = useState<PlayerBackgroundMode>(() => {
+        const saved = syncKV.get('player.backgroundMode');
+        return saved === 'theme' || saved === 'light' || saved === 'cover' ? saved : 'dark';
+    });
+
+    const handleBackgroundModeChange = useCallback((mode: PlayerBackgroundMode) => {
+        setBackgroundMode(mode);
+        syncKV.set('player.backgroundMode', mode);
     }, []);
 
     // 歌词设置状态
@@ -154,6 +165,22 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
         ? (cachedSubsonicArtwork ??
           (resolvedSubsonicArtwork?.ref === rawArtwork ? resolvedSubsonicArtwork.url : undefined))
         : rawArtwork;
+    const coverPalette = useCoverPalette(backgroundMode === 'cover' && open && !isLive, artworkSrc);
+    const effectiveBackgroundMode =
+        backgroundMode === 'cover' && !coverPalette ? 'dark' : backgroundMode;
+    const coverStyle =
+        effectiveBackgroundMode === 'cover' && coverPalette
+            ? ({
+                  '--fp-cover-bg': coverPalette.background,
+                  '--fp-cover-accent': coverPalette.accent,
+                  '--fp-cover-accent-hover': coverPalette.accentHover,
+                  '--fp-cover-on-accent': coverPalette.onAccent,
+                  '--fp-cover-primary': coverPalette.primaryText,
+                  '--fp-cover-secondary': coverPalette.secondaryText,
+                  '--fp-cover-placeholder': coverPalette.placeholder,
+                  '--fp-cover-border': coverPalette.border,
+              } as CSSProperties)
+            : undefined;
 
     // 歌词状态（翻译可用性）
     const hasTranslation = useAtomValue(hasLyricTranslationAtom);
@@ -188,7 +215,9 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                     className={cn(
                         'l-fullscreen-player',
                         activeStyle !== 'classic' && `l-fullscreen-player--${activeStyle}`,
+                        `l-fullscreen-player--surface-${effectiveBackgroundMode}`,
                     )}
+                    style={coverStyle}
                     variants={overlayVariants}
                     initial="hidden"
                     animate="visible"
@@ -351,8 +380,8 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                                                     settingsOpen && 'is-active',
                                                 )}
                                                 onClick={handleSettingsToggle}
-                                                title={t('lyric.settings')}
-                                                aria-label={t('lyric.settings')}
+                                                title={t('playback.player_settings')}
+                                                aria-label={t('playback.player_settings')}
                                             >
                                                 <MoreHorizontal size={16} />
                                             </button>
@@ -365,6 +394,8 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                                                 onFontScaleChange={setFontScale}
                                                 lineSpacing={lineSpacing}
                                                 onLineSpacingChange={setLineSpacing}
+                                                backgroundMode={backgroundMode}
+                                                onBackgroundModeChange={handleBackgroundModeChange}
                                             />
                                         </>
                                     )}

@@ -14,6 +14,7 @@ import { showModal } from '../../ui/Modal/modalManager';
 import { showToast } from '../../ui/Toast';
 import mediaMeta from '@infra/mediaMeta/renderer';
 import { lyricLayoutScales, type LyricLayoutScale } from './useLyricLayoutScale';
+import type { PlayerBackgroundMode } from '@renderer/common/kvStore';
 
 interface LyricSettingsPopoverProps {
     /** 是否打开 */
@@ -26,7 +27,16 @@ interface LyricSettingsPopoverProps {
     onFontScaleChange: (scale: number) => void;
     lineSpacing: number;
     onLineSpacingChange: (scale: number) => void;
+    backgroundMode: PlayerBackgroundMode;
+    onBackgroundModeChange: (mode: PlayerBackgroundMode) => void;
 }
+
+const BACKGROUND_MODES = [
+    ['theme', 'playback.background_theme'],
+    ['dark', 'playback.background_dark'],
+    ['light', 'playback.background_light'],
+    ['cover', 'playback.background_cover'],
+] as const satisfies ReadonlyArray<[PlayerBackgroundMode, string]>;
 
 function LyricScaleControl({
     name,
@@ -82,6 +92,8 @@ export default memo(function LyricSettingsPopover({
     onFontScaleChange,
     lineSpacing,
     onLineSpacingChange,
+    backgroundMode,
+    onBackgroundModeChange,
 }: LyricSettingsPopoverProps) {
     const { t } = useTranslation();
     const associatedLyric = useAssociatedLyric();
@@ -160,7 +172,34 @@ export default memo(function LyricSettingsPopover({
 
     return (
         <div ref={panelRef} className="l-fullscreen-player__settings">
-            <div className="l-fullscreen-player__settings-title">{t('lyric.settings')}</div>
+            <div className="l-fullscreen-player__settings-title">
+                {t('playback.player_settings')}
+            </div>
+
+            <div className="l-fullscreen-player__settings-section">
+                <div className="l-fullscreen-player__settings-label">
+                    {t('playback.background_mode')}
+                </div>
+                <div
+                    className="l-fullscreen-player__settings-btn-group"
+                    role="group"
+                    aria-label={t('playback.background_mode')}
+                >
+                    {BACKGROUND_MODES.map(([mode, label]) => (
+                        <Button
+                            key={mode}
+                            type="button"
+                            size="sm"
+                            variant={backgroundMode === mode ? 'primary' : 'secondary'}
+                            className="l-fullscreen-player__settings-btn"
+                            aria-pressed={backgroundMode === mode}
+                            onClick={() => onBackgroundModeChange(mode)}
+                        >
+                            {t(label)}
+                        </Button>
+                    ))}
+                </div>
+            </div>
 
             <LyricScaleControl
                 name="fontSize"

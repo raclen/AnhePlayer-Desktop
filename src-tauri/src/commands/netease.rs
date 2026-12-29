@@ -24,6 +24,8 @@ use super::network;
 const LOGIN_WINDOW_LABEL: &str = "netease-login";
 const LOGIN_URL_WEB: &str = "https://music.163.com/m/login";
 const NETEASE_ORIGIN: &str = "https://music.163.com";
+#[cfg(any(target_os = "linux", test))]
+const NETEASE_COOKIE_DOMAINS: &[&str] = &["163.com", "126.com", "netease.com"];
 const NETEASE_UA_MOBILE: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 const NETEASE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -33,6 +35,7 @@ const MAX_REQUEST_BODY: usize = 1024 * 1024;
 const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 const ACCOUNT_IPC_FORBIDDEN: &str = "ACCOUNT_IPC_FORBIDDEN";
 const NETEASE_SESSION_CHANGED: &str = "NETEASE_SESSION_CHANGED";
+const NETEASE_LOGOUT_FAILED: &str = "退出网易云账号失败，请重试";
 
 /// 修复 Windows 桌面显示器上 `screen.orientation.type` 返回 `landscape-primary`
 /// 导致网易云 `/m/login` 误判为横屏宽屏（出现 `74.6vh` 超宽按钮与横向滚动条）的问题。
@@ -253,6 +256,105 @@ async fn read_cookies(app: &AppHandle) -> Result<Vec<Cookie<'static>>, String> {
         .collect())
 }
 
+/// 仅查询网易官方 URL，覆盖常见的登录路径与父域，不读取第三方 Cookie。
+#[cfg(not(target_os = "linux"))]
+async fn read_netease_cookies_from_window(
+    window: WebviewWindow,
+) -> Result<Vec<Cookie<'static>>, String> {
+    // 按官方域名查询而不是读取整个 CookieStore：这样 host-only Cookie（domain
+    // 为 None）也能被覆盖，同时不会把 QQ/微博等第三方登录 Cookie 带入删除范围。
+    let urls = [
+        "https://music.163.com/",
+        "https://music.163.com/m/login",
+        "https://163.com/",
+        "https://126.com/",
+        "https://netease.com/",
+    ]
+    .into_iter()
+    .map(|value| Url::parse(value).expect("valid NetEase cookie URL"))
+    .collect::<Vec<_>>();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cookies = Vec::new();
+        for url in urls {
+            cookies.extend(
+                window
+                    .cookies_for_url(url)
+                    .map_err(|_| "读取网易云 Cookie 失败".to_string())?,
+            );
+        }
+        cookies.retain(|cookie| !is_expired_cookie(cookie));
+        Ok(cookies)
+    })
+    .await
+    .map_err(|_| "读取网易云 Cookie 失败".to_string())?
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn clear_netease_cookies(window: &WebviewWindow) -> Result<(), String> {
+    let cookies = read_netease_cookies_from_window(window.clone()).await?;
+    let window = window.clone();
+    tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
+        for cookie in cookies {
+            window.delete_cookie(cookie)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| NETEASE_LOGOUT_FAILED.to_owned())?
+    .map_err(|_| NETEASE_LOGOUT_FAILED.to_owned())
+}
+
+/// 由 WebKit 按真实站点记录删除 Cookie，保留子域和任意路径的匹配语义。
+/// 不重建 Cookie（wry 会丢失 domain 的前导点），也不清理其它类型的站点数据。
+#[cfg(target_os = "linux")]
+async fn clear_netease_cookies(window: &WebviewWindow) -> Result<(), String> {
+    use tokio::sync::oneshot;
+    use webkit2gtk::{
+        gio, glib, WebViewExt, WebsiteData, WebsiteDataManagerExt, WebsiteDataManagerExtManual,
+        WebsiteDataTypes,
+    };
+
+    let belongs_to_netease = |data: &WebsiteData| is_netease_cookie_domain(data.name().as_deref());
+    let (tx, rx) = oneshot::channel();
+    window
+        .with_webview(move |platform| {
+            let manager = platform.inner().website_data_manager();
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                let result = async {
+                    let manager = manager.ok_or(())?;
+                    let types = WebsiteDataTypes::COOKIES;
+                    let sites = manager.fetch_future(types).await.map_err(|_| ())?;
+                    let sites: Vec<_> = sites
+                        .iter()
+                        .filter(|site| belongs_to_netease(site))
+                        .collect();
+                    if sites.is_empty() {
+                        return Ok(());
+                    }
+
+                    let (removed_tx, removed_rx) = oneshot::channel();
+                    manager.remove(types, &sites, None::<&gio::Cancellable>, move |removed| {
+                        let _ = removed_tx.send(removed.is_ok());
+                    });
+                    if !removed_rx.await.map_err(|_| ())? {
+                        return Err(());
+                    }
+                    let remaining = manager.fetch_future(types).await.map_err(|_| ())?;
+                    if remaining.iter().any(belongs_to_netease) {
+                        return Err(());
+                    }
+                    Ok(())
+                }
+                .await;
+                let _ = tx.send(result);
+            });
+        })
+        .map_err(|_| NETEASE_LOGOUT_FAILED.to_owned())?;
+    rx.await
+        .map_err(|_| NETEASE_LOGOUT_FAILED.to_owned())?
+        .map_err(|_| NETEASE_LOGOUT_FAILED.to_owned())
+}
+
 fn cookie_value<'a>(cookies: &'a [Cookie<'static>], name: &str) -> Option<&'a str> {
     cookies
         .iter()
@@ -282,6 +384,17 @@ fn session_id(salt: &str, cookies: &[Cookie<'static>]) -> Option<String> {
 
 fn is_logged_in(salt: &str, cookies: &[Cookie<'static>]) -> bool {
     session_id(salt, cookies).is_some()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_netease_cookie_domain(domain: Option<&str>) -> bool {
+    let Some(domain) = domain else {
+        return false;
+    };
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    NETEASE_COOKIE_DOMAINS
+        .iter()
+        .any(|root| domain == *root || domain.ends_with(&format!(".{root}")))
 }
 
 /// 按主窗口所在屏幕的可用区域收缩登录窗口，避免小屏幕上超出屏幕。
@@ -612,22 +725,32 @@ pub async fn netease_request(
 pub async fn netease_logout(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
     app.state::<NeteaseState>().finish_login();
-    if let Some(window) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = window.destroy();
-    }
 
-    let cookies = read_cookies(&app).await?;
-    let window = main_window(&app)?;
-    tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
-        for cookie in cookies {
-            window.delete_cookie(cookie)?;
+    // 主窗口和 Linux/macOS 的独立登录窗口不假定共享同一个 Cookie 视图，
+    // 两边都收集并删除，避免登录窗口残留会话在下一次打开时自动恢复。
+    let main = main_window(&app)?;
+    let mut login_result = Ok(());
+    if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
+        login_result = clear_netease_cookies(&login).await;
+        if login.destroy().is_err() && app.get_webview_window(LOGIN_WINDOW_LABEL).is_some() {
+            login_result = Err(NETEASE_LOGOUT_FAILED.to_owned());
         }
-        Ok(())
-    })
-    .await
-    .map_err(|_| "退出网易云账号失败".to_string())?
-    .map_err(|_| "退出网易云账号失败".to_string())?;
-    Ok(())
+    }
+    clear_netease_cookies(&main).await?;
+    login_result?;
+
+    // Linux WebKit 的 CookieManager 在跨域登录流程后偶尔会延迟刷新读取
+    // 结果。再次确认 MUSIC_U 已经消失，避免前端看似退出、切页后又恢复旧账号。
+    for _ in 0..5 {
+        if !is_logged_in(
+            app.state::<NeteaseState>().salt(),
+            &read_cookies(&app).await?,
+        ) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(NETEASE_LOGOUT_FAILED.to_owned())
 }
 
 #[cfg(test)]
@@ -727,5 +850,18 @@ mod tests {
         assert!(is_expired_cookie(&expired));
         assert!(!is_expired_cookie(&live));
         assert!(!is_expired_cookie(&cookie("MUSIC_U", "x")));
+    }
+
+    #[test]
+    fn only_netease_cookie_domains_are_selected_for_logout() {
+        assert!(is_netease_cookie_domain(Some(".163.com")));
+        assert!(is_netease_cookie_domain(Some("music.163.com")));
+        assert!(is_netease_cookie_domain(Some(".Music.163.Com")));
+        assert!(is_netease_cookie_domain(Some("passport.126.com")));
+        assert!(is_netease_cookie_domain(Some("passport.netease.com")));
+        assert!(!is_netease_cookie_domain(Some("qq.com")));
+        assert!(!is_netease_cookie_domain(Some("evil163.com")));
+        assert!(!is_netease_cookie_domain(Some("163.com.example.org")));
+        assert!(!is_netease_cookie_domain(None));
     }
 }

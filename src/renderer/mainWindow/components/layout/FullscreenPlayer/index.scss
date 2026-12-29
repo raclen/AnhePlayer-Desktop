@@ -3,24 +3,6 @@
 // ============================================================================
 
 .l-fullscreen-player {
-    // 全局语义颜色覆盖，确保全屏播放器在任何主题下都使用深色调
-    --color-bg-fullscreen: rgb(9, 9, 11);
-    --color-bg-overlay: rgba(0, 0, 0, 0.6);
-    --color-bg-placeholder: rgb(39, 39, 42);
-
-    --color-fill-neutral: rgba(255, 255, 255, 0.1);
-    --color-fill-neutral-hover: rgba(255, 255, 255, 0.16);
-    --color-fill-neutral-active: rgba(255, 255, 255, 0.2);
-    --color-fill-subtle-hover: rgba(255, 255, 255, 0.1);
-
-    --color-text-primary: rgb(255, 255, 255);
-    --color-text-secondary: rgb(161, 161, 170);
-    --color-text-muted: rgba(255, 255, 255, 0.6);
-    --color-text-placeholder: rgba(255, 255, 255, 0.5);
-    --color-text-disabled: rgba(255, 255, 255, 0.3);
-
-    --color-border-default: rgba(255, 255, 255, 0.08);
-
     position: fixed;
     inset: 0;
     z-index: var(--z-fullscreen);
@@ -31,6 +13,84 @@
     background-color: var(--color-bg-fullscreen);
     // 全屏播放器 portal 到 body，不经过 .l-app-shell 裁切，需自己跟随窗口圆角
     border-radius: var(--window-radius, 0px);
+
+    // 跟随主题时不声明局部颜色变量，避免覆盖主题包的浅色 token。
+    &--surface-dark {
+        --color-bg-fullscreen: rgb(9, 9, 11);
+        --color-bg-overlay: rgba(0, 0, 0, 0.6);
+        --color-bg-placeholder: rgb(39, 39, 42);
+
+        --color-fill-neutral: rgba(255, 255, 255, 0.1);
+        --color-fill-neutral-hover: rgba(255, 255, 255, 0.16);
+        --color-fill-neutral-active: rgba(255, 255, 255, 0.2);
+        --color-fill-subtle-hover: rgba(255, 255, 255, 0.1);
+
+        --color-text-primary: rgb(255, 255, 255);
+        --color-text-secondary: rgb(161, 161, 170);
+        --color-text-muted: rgba(255, 255, 255, 0.6);
+        --color-text-placeholder: rgba(255, 255, 255, 0.5);
+        --color-text-disabled: rgba(255, 255, 255, 0.3);
+
+        --color-border-default: rgba(255, 255, 255, 0.08);
+
+        // 缺省和取色失败时保留原来的遮罩、设置底色和黑胶纹理。
+        --fp-bg-shade: rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.4) 50%, rgba(0, 0, 0, 0.8);
+        --fp-settings-bg: var(--color-bg-overlay);
+        --fp-vinyl-base: var(--color-bg-fullscreen);
+        --fp-vinyl-groove: var(--color-bg-placeholder);
+        --fp-vinyl-highlight: var(--color-fill-neutral-hover);
+        --fp-vinyl-reflection: var(--color-fill-neutral);
+    }
+
+    &--surface-light {
+        --color-bg-base: rgb(248, 249, 250);
+        --color-bg-fullscreen: rgb(248, 249, 250);
+        --color-bg-overlay: rgba(0, 0, 0, 0.4);
+        --color-bg-placeholder: rgb(233, 236, 239);
+        --color-bg-popover: rgba(255, 255, 255, 0.97);
+
+        --color-fill-neutral: rgba(0, 0, 0, 0.05);
+        --color-fill-neutral-hover: rgba(0, 0, 0, 0.1);
+        --color-fill-neutral-active: rgba(0, 0, 0, 0.14);
+        --color-fill-subtle: rgba(0, 0, 0, 0.03);
+        --color-fill-subtle-hover: rgba(0, 0, 0, 0.06);
+
+        --color-text-primary: rgb(32, 33, 36);
+        --color-text-secondary: rgb(95, 99, 104);
+        --color-text-muted: rgba(0, 0, 0, 0.6);
+        --color-text-placeholder: rgba(0, 0, 0, 0.4);
+        --color-text-disabled: rgba(0, 0, 0, 0.28);
+        --color-text-brand: rgb(4, 120, 87);
+
+        --color-border-default: rgba(0, 0, 0, 0.13);
+    }
+
+    &--surface-cover {
+        --color-bg-base: var(--fp-cover-bg);
+        --color-bg-fullscreen: var(--fp-cover-bg);
+        --color-bg-overlay: color-mix(in srgb, var(--fp-cover-bg) 72%, transparent);
+        --color-bg-placeholder: color-mix(in srgb, var(--fp-cover-bg) 72%, var(--fp-cover-primary));
+        --color-bg-popover: color-mix(in srgb, var(--fp-cover-bg) 94%, transparent);
+
+        --color-fill-brand: var(--fp-cover-accent);
+        --color-fill-brand-hover: var(--fp-cover-accent-hover);
+        --color-fill-brand-muted: color-mix(in srgb, var(--fp-cover-accent) 18%, transparent);
+        --color-fill-neutral: color-mix(in srgb, var(--fp-cover-primary) 10%, transparent);
+        --color-fill-neutral-hover: color-mix(in srgb, var(--fp-cover-primary) 16%, transparent);
+        --color-fill-neutral-active: color-mix(in srgb, var(--fp-cover-primary) 22%, transparent);
+        --color-fill-subtle: color-mix(in srgb, var(--fp-cover-primary) 6%, transparent);
+        --color-fill-subtle-hover: color-mix(in srgb, var(--fp-cover-primary) 11%, transparent);
+
+        --color-text-primary: var(--fp-cover-primary);
+        --color-text-secondary: var(--fp-cover-secondary);
+        --color-text-muted: var(--fp-cover-secondary);
+        --color-text-placeholder: var(--fp-cover-placeholder);
+        --color-text-disabled: color-mix(in srgb, var(--fp-cover-primary) 30%, transparent);
+        --color-text-brand: var(--fp-cover-accent);
+        --color-text-on-brand: var(--fp-cover-on-accent);
+
+        --color-border-default: var(--fp-cover-border);
+    }
 
     // ── 动态模糊背景 ──
 
@@ -54,10 +114,17 @@
         inset: 0;
         background: linear-gradient(
             to bottom,
-            rgba(0, 0, 0, 0.2),
-            rgba(0, 0, 0, 0.4) 50%,
-            rgba(0, 0, 0, 0.8)
+            var(
+                --fp-bg-shade,
+                color-mix(in srgb, var(--color-bg-fullscreen) 18%, transparent),
+                color-mix(in srgb, var(--color-bg-fullscreen) 38%, transparent) 50%,
+                color-mix(in srgb, var(--color-bg-fullscreen) 78%, transparent)
+            )
         );
+    }
+
+    &--surface-cover &__bg-img {
+        opacity: 0.18;
     }
 
     // ── Header ──
@@ -505,7 +572,7 @@
         overflow-y: auto;
         overscroll-behavior: contain;
         border-radius: var(--radius-modal);
-        background-color: var(--color-bg-overlay);
+        background-color: var(--fp-settings-bg, var(--color-bg-popover));
         border: 1px solid var(--color-border-default);
         -webkit-backdrop-filter: blur(var(--blur-xl));
         backdrop-filter: blur(var(--blur-xl));
@@ -576,6 +643,7 @@
 
     &__settings-btn-group {
         display: flex;
+        flex-wrap: wrap;
         gap: var(--space-2);
     }
 
@@ -608,6 +676,11 @@
     }
 
     &__artwork--vinyl {
+        --vinyl-base: var(--fp-vinyl-base, rgb(12, 12, 14));
+        --vinyl-groove: var(--fp-vinyl-groove, rgb(42, 42, 46));
+        --vinyl-highlight: var(--fp-vinyl-highlight, rgba(255, 255, 255, 0.12));
+        --vinyl-reflection: var(--fp-vinyl-reflection, rgba(255, 255, 255, 0.08));
+
         display: grid;
         place-items: center;
         border: 1px solid var(--color-border-default);
@@ -616,16 +689,16 @@
             conic-gradient(
                 from 20deg,
                 transparent 0% 7%,
-                var(--color-fill-neutral-hover) 16%,
+                var(--vinyl-highlight) 16%,
                 transparent 27% 53%,
-                var(--color-fill-neutral) 64%,
+                var(--vinyl-reflection) 64%,
                 transparent 76%
             ),
             repeating-radial-gradient(
                 circle closest-side,
-                var(--color-bg-fullscreen) 0 3px,
-                var(--color-bg-placeholder) 5px,
-                var(--color-bg-fullscreen) 7px
+                var(--vinyl-base) 0 3px,
+                var(--vinyl-groove) 5px,
+                var(--vinyl-base) 7px
             );
     }
 
@@ -635,7 +708,7 @@
         overflow: hidden;
         border: 1px solid var(--color-border-default);
         border-radius: var(--radius-pill);
-        background: var(--color-bg-placeholder);
+        background: var(--vinyl-groove);
         animation: fullscreen-player-vinyl-spin 24s linear infinite paused;
 
         &.is-playing {

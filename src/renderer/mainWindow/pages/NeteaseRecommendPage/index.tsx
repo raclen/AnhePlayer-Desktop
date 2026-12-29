@@ -121,9 +121,10 @@ export default function NeteaseRecommendPage() {
         if (isLoggingOut) return;
         setIsLoggingOut(true);
         try {
-            await neteaseAccount.logout();
+            if (!(await neteaseAccount.logout())) throw new Error('网易云退出失败');
         } catch {
             showToast(t('netease.logout_failed'), { type: 'warn' });
+            await refresh(true);
         } finally {
             setIsLoggingOut(false);
         }

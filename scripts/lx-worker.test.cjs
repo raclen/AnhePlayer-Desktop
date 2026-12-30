@@ -9,6 +9,13 @@ const { runInThisContext } = require('node:vm');
 const ts = require('typescript');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+// 固定毫秒等待在慢速 Intel runner 上会偶发超时，改为限时轮询直到回复落地。
+const waitFor = async (predicate, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate() && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+};
 const src = path.resolve(__dirname, '../src');
 
 function createLoader(stubs = {}) {
@@ -166,7 +173,7 @@ test('HTTP 回调返回的 Promise 拒绝和定时器异常都不丢失请求归
     for (const id of ['async', 'timer']) worker.call(id);
     await flush();
     for (const id of ['async', 'timer']) worker.respond(id, 200, {});
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitFor(() => ['async', 'timer'].every((id) => worker.replies(id).length > 0));
     for (const id of ['async', 'timer']) {
         assert.deepEqual(worker.replies(id), [
             {

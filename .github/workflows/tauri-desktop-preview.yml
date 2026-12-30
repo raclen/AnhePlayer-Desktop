@@ -2,6 +2,12 @@ name: Linux & macOS Desktop Preview
 
 on:
     workflow_dispatch:
+        inputs:
+            # 手动验证正式发版配置：使用 Intel runner 池并产出签名更新包，但只上传 workflow artifact，不创建 Release。
+            signed-updates:
+                description: '按正式发版配置构建（macOS 使用 Intel runner 池并生成签名更新包，不创建 Release）'
+                type: boolean
+                default: false
     workflow_call:
         inputs:
             signed-updates:
@@ -29,12 +35,17 @@ jobs:
                       target: x86_64-unknown-linux-gnu
                       wma-target: linux-x64
                       bundle: deb
-                    # 正式包与内测均使用 ARM runner：arm64 原生构建，x86_64 交叉编译并经 Rosetta 冒烟。
-                    - runner: macos-15
+                    # 正式发版（signed-updates）改用 Intel runner 池交叉构建两条 macOS 架构：
+                    # GitHub 托管 macOS arm64 runner 自 2026-11 起容量短缺，作业常在排队 15 分钟后
+                    # 因未被领取而被取消；Intel 池独立，Rust/Tauri 与 WMA 静态库均支持交叉构建
+                    # （native/wma/smoke.sh 在非 arm64 宿主只编译链接、跳过运行冒烟）。
+                    # 内测仍用 ARM runner：arm64 原生构建，x86_64 交叉编译并经 Rosetta 冒烟，
+                    # 保留 arm64 原生 WMA 冒烟的执行。
+                    - runner: ${{ inputs.signed-updates && 'macos-15-intel' || 'macos-15' }}
                       target: aarch64-apple-darwin
                       wma-target: macos-arm64
                       bundle: dmg
-                    - runner: macos-15
+                    - runner: ${{ inputs.signed-updates && 'macos-15-intel' || 'macos-15' }}
                       target: x86_64-apple-darwin
                       wma-target: macos-x64
                       bundle: dmg
@@ -93,8 +104,9 @@ jobs:
               env:
                   TARGET: ${{ matrix.target }}
                   BUNDLES: ${{ matrix.bundle }}
-                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.updater-key }}
-                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.updater-password }}
+                  # workflow_call 由调用方传入 updater-key；直接 dispatch 验证时回退读取仓库级密钥。
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.updater-key || secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.updater-password || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
                   # macOS 使用临时签名供内部验证，不需要 Developer ID 或公证凭据。
                   APPLE_SIGNING_IDENTITY: '-'
               run: |

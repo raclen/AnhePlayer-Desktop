@@ -77,6 +77,9 @@ Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 
+!insertmacro DefineAnheWaitForAppFile ""
+!insertmacro DefineAnheWaitForAppFile "un."
+
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
 OutFile "${OUTFILE}"
@@ -347,6 +350,17 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
+    ${If} $WixMode != 1
+      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+      ${If} $4 != ""
+        ReadRegStr $5 SHCTX "${UNINSTKEY}" "MainBinaryName"
+        ${If} $5 == ""
+          StrCpy $5 "${MAINBINARYNAME}.exe"
+        ${EndIf}
+        ; 旧版卸载器仍可能尝试自动终止占用者，先确认旧程序文件已释放。
+        !insertmacro AnheEnsureAppFileAvailable "" "$4\$5"
+      ${EndIf}
+    ${EndIf}
     HideWindow
     ClearErrors
 
@@ -354,7 +368,6 @@ Function PageLeaveReinstall
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
@@ -668,7 +681,7 @@ Section Install
     ${If} $R9 == ""
       StrCpy $R9 "${MAINBINARYNAME}.exe"
     ${EndIf}
-    !insertmacro CheckIfAppIsRunning "$R8\$R9" "${PRODUCTNAME}"
+    !insertmacro AnheEnsureAppFileAvailable "" "$R8\$R9"
     ExecWait '$\"$R8\uninstall.exe$\" /S /UPDATE _?=$R8' $0
     ${If} $0 = 0
       Delete "$R8\uninstall.exe"
@@ -677,7 +690,7 @@ Section Install
     SetOutPath $INSTDIR
   ${EndIf}
 
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro AnheEnsureAppFileAvailable "" "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -814,7 +827,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro AnheEnsureAppFileAvailable "un." "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

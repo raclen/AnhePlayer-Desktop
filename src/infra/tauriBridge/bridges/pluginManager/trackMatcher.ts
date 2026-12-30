@@ -26,11 +26,17 @@ export type TrackCallPluginMethodFn = (params: {
 
 export interface IMatchTrackParams<T> {
     musicItem: IMusic.IMusicItem;
-    plugins: Array<{ platform: string }>;
+    plugins: Array<{ platform: string; hash?: string }>;
     searchType: 'music' | 'lyric';
     callPluginMethod: TrackCallPluginMethodFn;
+    /** 下载取流等场景需要保证搜索与后续解析使用同一个插件实例。 */
+    searchByPluginHash?: boolean;
     excludeOwnPlatform?: boolean;
-    extract: (candidate: IMusic.IMusicItem, platform: string) => Promise<T | null> | T | null;
+    extract: (
+        candidate: IMusic.IMusicItem,
+        platform: string,
+        hash?: string,
+    ) => Promise<T | null> | T | null;
     /** 可选偏好校验：满足时立即返回（如同步歌词），否则暂存兜底并继续跨平台寻找更优结果 */
     isPreferredResult?: (result: T) => boolean;
     /** 下载等场景可在候选截断前额外排除不同版本或明显不同的时长。 */
@@ -414,6 +420,7 @@ export async function matchTrackAcrossPlugins<T>(
         plugins,
         searchType,
         callPluginMethod,
+        searchByPluginHash = false,
         excludeOwnPlatform = true,
         extract,
         isPreferredResult,
@@ -427,13 +434,13 @@ export async function matchTrackAcrossPlugins<T>(
     let fallbackMatch: { result: T; candidate: IMusic.IMusicItem; platform: string } | null = null;
 
     for (const query of queries) {
-        for (const { platform } of plugins) {
+        for (const { platform, hash } of plugins) {
             if (platform === LOCAL_PLUGIN_NAME) continue;
             if (excludeOwnPlatform && platform === musicItem.platform) continue;
 
             try {
                 const searchResult = await callPluginMethod({
-                    platform,
+                    ...(searchByPluginHash && hash ? { hash } : { platform }),
                     method: 'search',
                     args: [query.keyword, 1, searchType],
                 });
@@ -450,7 +457,7 @@ export async function matchTrackAcrossPlugins<T>(
                 ).slice(0, MAX_CANDIDATES_PER_PLUGIN);
 
                 for (const candidate of ranked) {
-                    const extracted = await extract(candidate, platform);
+                    const extracted = await extract(candidate, platform, hash);
                     if (extracted !== null && extracted !== undefined) {
                         const hit = { result: extracted, candidate, platform };
                         if (!isPreferredResult || isPreferredResult(extracted)) {

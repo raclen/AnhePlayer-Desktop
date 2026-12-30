@@ -58,6 +58,7 @@ import {
 } from './tauriFs';
 import { tauriInvoke, tauriListen } from '../../ipc';
 import { writeDownloadMetadataWithCoverFallback } from './downloadMetadata';
+import { isCompatibleTrackVersion, matchTrackAcrossPlugins } from '../pluginManager/trackMatcher';
 
 /** MIME → 文件扩展名映射（对齐 downloadTask.ts） */
 const MIME_TO_EXT: Record<string, string> = {
@@ -120,6 +121,10 @@ function audioExtensionOf(head: Uint8Array, contentType: string | null): string 
 
 /** 下载完成后的跨平台歌词/封面元数据补全最大并发数，避免批量下载时挤爆插件 Worker */
 const MAX_METADATA_CONCURRENCY = 2;
+/** 仅当默认请求 320k 但当前平台降到 128k/无可用地址时，跨平台匹配同曲取流。 */
+const CROSS_PLATFORM_DOWNLOAD_MATCH_BUDGET_MS = 15_000;
+const CROSS_PLATFORM_DOWNLOAD_LOOKUP_TIMEOUT_MS = 4_000;
+const MAX_CROSS_PLATFORM_DOWNLOAD_PLUGINS = 5;
 
 /** 仅在错误明确表明临时文件已无效/不可续传时才清理断点 */
 function shouldDiscardTempOnRetry(errorMessage: string | null | undefined): boolean {
@@ -458,9 +463,23 @@ class DownloadStore {
         const options = readDownloadQualityOptions(musicItem);
         if (!options.length) return { kind: 'automatic' };
 
+        const targetQuality = this.config['download.defaultQuality'] ?? 'standard';
+        if (targetQuality === 'standard' && options.length === 1 && options[0].quality === 'low') {
+            // 默认 320k 且原平台明确只有 128k 时，自动创建默认音质任务，
+            // 让取流阶段先跨平台寻找同曲 320k，再按缺失音质设置决定是否降档。
+            return { kind: 'automatic' };
+        }
+
         const plugin = await this.pickDownloadPlugin(musicItem, { exactSource: true });
         if (!plugin) return { kind: 'unavailable' };
         const available = filterDownloadQualityOptions(options, plugin.lxQualities);
+        if (
+            targetQuality === 'standard' &&
+            available.length === 1 &&
+            available[0].quality === 'low'
+        ) {
+            return { kind: 'automatic' };
+        }
         return available.length
             ? { kind: 'selectable', musicItem, sourceHash: plugin.hash, options: available }
             : { kind: 'unavailable' };
@@ -630,7 +649,7 @@ class DownloadStore {
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
         strictQuality = false,
-        options: { sourceHash?: string | null; exactSource?: boolean } = {},
+        options: { sourceHash?: string | null; exactSource?: boolean; budgetMs?: number } = {},
     ): Promise<IGetMediaSourceResult | null> {
         if (musicItem.platform === KUGOU_CONCEPT_SOURCE) {
             throw new Error('酷狗概念版歌曲仅支持通过显式洛雪下载入口下载');
@@ -655,8 +674,91 @@ class DownloadStore {
             qualityOrder: strictQuality ? [quality] : QUALITY_KEYS,
             qualityFallbackOrder: fallbackMode === 'higher' ? 'higher' : 'lower',
             ...(options.exactSource ? { exactSource: true } : {}),
-            budgetMs: LX_DOWNLOAD_BUDGET_MS,
+            budgetMs: options.budgetMs ?? LX_DOWNLOAD_BUDGET_MS,
         })) as IGetMediaSourceResult | null;
+    }
+
+    /** 原平台只能返回低档或完全取不到时，跨平台精确匹配同曲并只请求目标 320k。 */
+    private async findCrossPlatformDownloadSource(
+        musicItem: IMusic.IMusicItem,
+        quality: IMusic.IQualityKey,
+    ): Promise<{
+        source: IGetMediaSourceResult;
+        sourceHash: string;
+        musicItem: IMusic.IMusicItem;
+    } | null> {
+        const pluginMod = (window as any)[PLUGIN_KEY];
+        if (!pluginMod?.callPluginMethod || !pluginMod?.getMediaSource) return null;
+
+        const [allPlugins, pluginMeta] = await Promise.all([
+            pluginMod.getAllPlugins() as Promise<IPlugin.IPluginDelegate[]>,
+            pluginMod.getAllPluginMeta?.() ?? {},
+        ]);
+        const seenCatalogs = new Set<string>();
+        const plugins = allPlugins
+            .filter((plugin) => {
+                if (
+                    plugin.platform === LOCAL_PLUGIN_NAME ||
+                    matchesPluginPlatform(plugin, musicItem.platform) ||
+                    pluginMeta[plugin.hash]?.enabled === false ||
+                    !plugin.supportedMethod?.includes('search') ||
+                    !plugin.supportedMethod?.includes('getMediaSource') ||
+                    (plugin.supportedSearchType && !plugin.supportedSearchType.includes('music'))
+                ) {
+                    return false;
+                }
+                const catalog = plugin.lxSourceKey || plugin.platform;
+                if (seenCatalogs.has(catalog)) return false;
+                seenCatalogs.add(catalog);
+                return true;
+            })
+            .slice(0, MAX_CROSS_PLATFORM_DOWNLOAD_PLUGINS)
+            .map((plugin) => ({ platform: plugin.platform, hash: plugin.hash }));
+        if (!plugins.length) return null;
+
+        const deadline = Date.now() + CROSS_PLATFORM_DOWNLOAD_MATCH_BUDGET_MS;
+        const remaining = () => Math.max(0, deadline - Date.now());
+        const matched = await matchTrackAcrossPlugins<{
+            source: IGetMediaSourceResult;
+            sourceHash: string;
+            musicItem: IMusic.IMusicItem;
+        }>({
+            musicItem,
+            plugins,
+            searchType: 'music',
+            searchByPluginHash: true,
+            isCandidateEligible: (candidate) => isCompatibleTrackVersion(musicItem, candidate),
+            callPluginMethod: (params) => {
+                const timeoutMs = Math.min(CROSS_PLATFORM_DOWNLOAD_LOOKUP_TIMEOUT_MS, remaining());
+                if (timeoutMs <= 0) throw new Error('跨平台下载匹配超时');
+                return withLxTimeout(
+                    Promise.resolve(pluginMod.callPluginMethod({ ...params, timeoutMs })),
+                    timeoutMs,
+                );
+            },
+            extract: async (candidate, _platform, pluginHash) => {
+                const budgetMs = Math.min(LX_DOWNLOAD_BUDGET_MS, remaining());
+                if (!pluginHash || budgetMs <= 0) return null;
+                const source = await this.fetchMediaSource(candidate, quality, true, {
+                    sourceHash: pluginHash,
+                    exactSource: true,
+                    budgetMs,
+                });
+                if (
+                    !source?.url ||
+                    source.quality !== quality ||
+                    (source.reportedQuality && source.reportedQuality !== quality)
+                ) {
+                    return null;
+                }
+                return {
+                    source,
+                    sourceHash: source.resolvedPluginHash ?? pluginHash,
+                    musicItem: candidate,
+                };
+            },
+        });
+        return matched?.result ?? null;
     }
 
     /**
@@ -809,6 +911,11 @@ class DownloadStore {
                 task.musicItemRaw = safeStringify(full);
             }
         }
+        let sourceMusicItem = task.sourceMusicItemRaw
+            ? safeParse<IMusic.IMusicItem>(task.sourceMusicItemRaw)
+            : null;
+        if (task.sourceMusicItemRaw && !sourceMusicItem) task.sourceMusicItemRaw = null;
+        sourceMusicItem ??= musicItem;
 
         // 概念版歌曲先校验所选品质是否存在，不存在则直接失败，不自动降级
         if (
@@ -834,48 +941,85 @@ class DownloadStore {
         let sourceError = '';
         if (musicItem && !task.mediaSource) {
             const requestedQuality = task.quality;
+            let crossPlatformTried = false;
             for (let attempt = 0; attempt < 2 && !task.mediaSource; attempt += 1) {
                 if (attempt > 0) await delay(800);
                 if (this.isStale(task.id, generation)) return;
                 try {
                     const source = await this.fetchMediaSource(
-                        musicItem,
+                        sourceMusicItem,
                         requestedQuality,
                         isStrict,
-                        { sourceHash: task.sourceHash, exactSource: task.strictQuality },
+                        {
+                            sourceHash: task.sourceHash,
+                            exactSource: task.strictQuality || !!task.sourceMusicItemRaw,
+                        },
                     );
                     if (this.isStale(task.id, generation)) return;
                     if (source?.url) {
-                        if (task.kugouConcept && source.quality !== requestedQuality) {
+                        let selectedSource = source;
+                        const sourceQuality = source.reportedQuality ?? source.quality;
+                        const requestedRank = QUALITY_KEYS.indexOf(requestedQuality);
+                        const sourceRank = QUALITY_KEYS.indexOf(sourceQuality);
+                        if (
+                            !task.strictQuality &&
+                            requestedQuality === 'standard' &&
+                            sourceRank >= 0 &&
+                            requestedRank >= 0 &&
+                            sourceRank < requestedRank
+                        ) {
+                            crossPlatformTried = true;
+                            const alternate = await this.findCrossPlatformDownloadSource(
+                                musicItem,
+                                requestedQuality,
+                            ).catch((): null => null);
+                            if (this.isStale(task.id, generation)) return;
+                            if (alternate) {
+                                selectedSource = alternate.source;
+                                sourceMusicItem = alternate.musicItem;
+                                task.sourceHash = alternate.sourceHash;
+                                task.sourceMusicItemRaw = safeStringify(alternate.musicItem);
+                            }
+                        }
+                        const selectedQuality =
+                            selectedSource.reportedQuality ?? selectedSource.quality;
+                        if (selectedQuality && selectedSource.quality !== selectedQuality) {
+                            selectedSource = { ...selectedSource, quality: selectedQuality };
+                        }
+                        if (task.kugouConcept && selectedSource.quality !== requestedQuality) {
                             throw new Error(KUGOU_CONCEPT_QUALITY_MISSING_MESSAGE);
                         }
                         if (
                             task.strictQuality &&
-                            (source.quality !== requestedQuality ||
-                                (source.reportedQuality &&
-                                    source.reportedQuality !== requestedQuality))
+                            (selectedSource.quality !== requestedQuality ||
+                                (selectedSource.reportedQuality &&
+                                    selectedSource.reportedQuality !== requestedQuality))
                         ) {
                             throw new Error('音质不可用：音源返回的档位与所选音质不符');
                         }
-                        if (source.quality && source.quality !== requestedQuality) {
-                            tried.add(source.quality);
+                        if (selectedQuality && selectedQuality !== requestedQuality) {
+                            tried.add(selectedQuality);
                             const requestedRank = QUALITY_KEYS.indexOf(requestedQuality);
-                            const actualRank = QUALITY_KEYS.indexOf(source.quality);
+                            const actualRank = QUALITY_KEYS.indexOf(selectedQuality);
                             const isLower =
                                 requestedRank >= 0 && actualRank >= 0 && actualRank < requestedRank;
                             if (isLower && isStrict) {
                                 // 严格模式：不接受降级，失败即报错（用户可手动重试）
                                 throw new Error(
-                                    `音质不可用：请求 ${requestedQuality}，插件仅返回 ${source.quality}`,
+                                    '音质不可用：请求 ' +
+                                        requestedQuality +
+                                        '，插件仅返回 ' +
+                                        selectedQuality,
                                 );
                             }
                             // 实际音质与请求不一致：旧断点可能来自另一份文件，清空后重下
                             if (task.tempPath) await removePath(task.tempPath);
                             task.downloadedBytes = 0;
                             task.totalBytes = 0;
-                            task.quality = source.quality;
+                            task.quality = selectedQuality;
                         }
-                        task.mediaSource = safeStringify(source);
+                        task.mediaSource = safeStringify(selectedSource);
+                        sourceError = '';
                     } else {
                         sourceError = task.strictQuality
                             ? '音质不可用：音源未返回所选档位，请重新选择下载音质'
@@ -883,6 +1027,26 @@ class DownloadStore {
                     }
                 } catch (err: any) {
                     sourceError = err?.message ?? String(err);
+                }
+            }
+            if (
+                sourceError &&
+                !crossPlatformTried &&
+                !task.strictQuality &&
+                requestedQuality === 'standard'
+            ) {
+                crossPlatformTried = true;
+                const alternate = await this.findCrossPlatformDownloadSource(
+                    musicItem,
+                    requestedQuality,
+                ).catch((): null => null);
+                if (this.isStale(task.id, generation)) return;
+                if (alternate) {
+                    task.quality = requestedQuality;
+                    task.sourceHash = alternate.sourceHash;
+                    task.sourceMusicItemRaw = safeStringify(alternate.musicItem);
+                    task.mediaSource = safeStringify(alternate.source);
+                    sourceError = '';
                 }
             }
             if (sourceError) {
@@ -1210,7 +1374,10 @@ class DownloadStore {
             }
             if (options?.quality) task.quality = options.quality;
             if (options?.sourceHash) task.sourceHash = options.sourceHash;
-            if (options?.strictQuality) task.strictQuality = true;
+            if (options?.strictQuality) {
+                task.strictQuality = true;
+                task.sourceMusicItemRaw = null;
+            }
 
             this.triedQualities.delete(task.id);
             this.transportRetries.delete(task.id);

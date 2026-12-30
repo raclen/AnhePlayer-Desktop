@@ -44,6 +44,8 @@ export interface IDownloadTask {
     error: string | null;
     /** 指定的音源插件 hash（为空时使用默认音源） */
     sourceHash?: string | null;
+    /** 跨平台精确匹配到的曲目，仅用于取流；任务归属与标签仍使用原曲目。 */
+    sourceMusicItemRaw?: string | null;
     /** 是否为酷狗概念版经洛雪白名单转换的下载任务 */
     kugouConcept?: boolean;
     /** 直链过期（401/403/410）后是否已自动重取址重试过一次，防止无限循环 */
@@ -72,6 +74,7 @@ export interface IDownloadTaskRow {
     music_item_raw: string | null;
     error: string | null;
     source_hash?: string | null;
+    source_music_item_raw?: string | null;
     kugou_concept?: boolean | number | null;
     created_at: number;
     updated_at: number;

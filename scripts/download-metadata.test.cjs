@@ -589,6 +589,135 @@ test('下载阶段遇 HTTP 404 时按策略自动降档重取流，且请求头�
     assert.equal(h.events.at(-1).type, 'completed');
 });
 
+test('默认下载 320k 且当前平台明确只有 128k 时，选质计划改为自动尝试跨平台同曲', async () => {
+    const h = createStoreHarness({
+        plugins: [
+            {
+                platform: 'kg',
+                lxSourceKey: 'kg',
+                hash: 'kg-source',
+                supportedMethod: ['getMediaSource'],
+                lxQualities: ['128k'],
+            },
+        ],
+        getMediaSource: () => assert.fail('音质计划不应提前取流'),
+    });
+    h.store.config['download.defaultQuality'] = 'standard';
+    const plan = await h.store.planDownloadQuality({
+        ...song,
+        types: [{ type: '128k', size: 1024 }],
+    });
+    assert.deepEqual(plan, { kind: 'automatic' });
+});
+
+test('当前平台仅返回 128k 时，自动匹配其他平台同曲并只请求 320k，下载仍归属原平台', async () => {
+    const requests = [];
+    const searches = [];
+    const h = createStoreHarness({
+        whenQualityMissing: 'strict',
+        plugins: [
+            {
+                platform: 'kg',
+                lxSourceKey: 'kg',
+                hash: 'kg-source',
+                supportedMethod: ['getMediaSource'],
+                lxQualities: ['128k'],
+            },
+            {
+                platform: 'wy',
+                lxSourceKey: 'wy',
+                hash: 'wy-source',
+                supportedMethod: ['search', 'getMediaSource'],
+                supportedSearchType: ['music'],
+                lxQualities: ['320k'],
+            },
+        ],
+        getMediaSource: async (params) => {
+            requests.push(params);
+            if (params.hash === 'kg-source') {
+                return { url: 'https://example.com/128.mp3', quality: 'low' };
+            }
+            return { url: 'https://example.com/320.mp3', quality: 'standard' };
+        },
+        callPluginMethod: async (params) => {
+            searches.push(params);
+            assert.equal(params.hash, 'wy-source');
+            assert.equal(params.method, 'search');
+            return { data: [{ ...song, id: 'wy_same_song', platform: 'wy' }] };
+        },
+    });
+    h.task.mediaSource = null;
+    await h.store.runTask(h.task, 0);
+
+    assert.deepEqual(
+        requests.map(({ hash, quality, qualityOrder, exactSource }) => [
+            hash,
+            quality,
+            qualityOrder,
+            exactSource,
+        ]),
+        [
+            ['kg-source', 'standard', ['standard'], undefined],
+            ['wy-source', 'standard', ['standard'], true],
+        ],
+    );
+    assert.equal(searches.length, 1);
+    assert.equal(h.task.platform, 'kg');
+    assert.equal(h.task.musicId, 'kg_original');
+    assert.equal(h.task.sourceHash, 'wy-source');
+    assert.equal(JSON.parse(h.task.sourceMusicItemRaw).id, 'wy_same_song');
+    assert.equal(JSON.parse(h.task.musicItemRaw).id, 'kg_original');
+    assert.equal(h.downloads[0].downloadData.quality, 'standard');
+    assert.equal(h.events.at(-1).type, 'completed');
+});
+
+test('当前平台完全取不到 320k 地址时，严格不降档设置仍会先尝试其他平台 320k', async () => {
+    const requests = [];
+    const h = createStoreHarness({
+        whenQualityMissing: 'strict',
+        plugins: [
+            {
+                platform: 'kg',
+                lxSourceKey: 'kg',
+                hash: 'kg-source',
+                supportedMethod: ['getMediaSource'],
+                lxQualities: ['128k'],
+            },
+            {
+                platform: 'wy',
+                lxSourceKey: 'wy',
+                hash: 'wy-source',
+                supportedMethod: ['search', 'getMediaSource'],
+                supportedSearchType: ['music'],
+                lxQualities: ['320k'],
+            },
+        ],
+        getMediaSource: async (params) => {
+            requests.push(params);
+            return params.hash === 'wy-source'
+                ? { url: 'https://example.com/320.mp3', quality: 'standard' }
+                : null;
+        },
+        callPluginMethod: async ({ hash }) => {
+            assert.equal(hash, 'wy-source');
+            return { data: [{ ...song, id: 'wy_same_song', platform: 'wy' }] };
+        },
+    });
+    h.task.mediaSource = null;
+    await h.store.runTask(h.task, 0);
+
+    assert.deepEqual(
+        requests.map(({ hash, quality }) => [hash, quality]),
+        [
+            ['kg-source', 'standard'],
+            ['kg-source', 'standard'],
+            ['wy-source', 'standard'],
+        ],
+    );
+    assert.equal(h.task.quality, 'standard');
+    assert.equal(h.events.at(-1).type, 'completed');
+});
+
 const mediaPlugin = (hash, lxQualities) => ({
     platform: 'kg',
     lxSourceKey: 'kg',

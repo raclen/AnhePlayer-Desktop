@@ -290,6 +290,7 @@ pub fn run() {
             wma_release,
             // WebDAV
             webdav_test,
+            webdav_prepare,
             webdav_put,
             webdav_get,
             // NetEase Account（登录窗口与带 Cookie 请求）

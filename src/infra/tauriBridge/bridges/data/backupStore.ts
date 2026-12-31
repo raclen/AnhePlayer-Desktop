@@ -92,6 +92,7 @@ interface ICompanionOutcome {
 }
 
 type WebDavGetValue = IWebDavDocument | null;
+type WebDavCredentials = { url: string; username: string; password: string };
 
 function normalizeWebDavGet(value: WebDavGetValue): { raw: string | null; etag: string | null } {
     if (value == null) return { raw: null, etag: null };
@@ -418,14 +419,15 @@ class BackupStore {
     public async backupToWebDAV(): Promise<IBackupResult> {
         try {
             await this.refreshConfig();
-            const creds = this.getWebDavCredentials();
-            if (!creds) {
+            const configured = this.getWebDavCredentials();
+            if (!configured) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
             const songsEnabled = this.syncSongsEnabled();
             const sections = this.enabledCompanionSections();
             if (!songsEnabled && !sections.length)
                 return { success: false, error: '请至少开启一项同步内容' };
+            const creds = await this.prepareWebDav(configured, true);
             const serverKey = this.computeServerKey(creds.url, creds.username);
             const prevMeta = readSyncMeta();
             const sameMeta = prevMeta?.serverKey === serverKey ? prevMeta : null;
@@ -470,14 +472,15 @@ class BackupStore {
     public async restoreFromWebDAV(mode: RestoreMode): Promise<IBackupResult> {
         try {
             await this.refreshConfig();
-            const creds = this.getWebDavCredentials();
-            if (!creds) {
+            const configured = this.getWebDavCredentials();
+            if (!configured) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
             const songsEnabled = this.syncSongsEnabled();
             const sections = this.enabledCompanionSections();
             if (!songsEnabled && !sections.length)
                 return { success: false, error: '请至少开启一项同步内容' };
+            const creds = await this.prepareWebDav(configured, false);
             const serverKey = this.computeServerKey(creds.url, creds.username);
             const prevMeta = readSyncMeta();
             const sameMeta = prevMeta?.serverKey === serverKey ? prevMeta : null;
@@ -587,12 +590,26 @@ class BackupStore {
         return this.config;
     }
 
-    private getWebDavCredentials(): { url: string; username: string; password: string } | null {
+    private getWebDavCredentials(): WebDavCredentials | null {
         const url = this.config['backup.webdav.url']?.trim();
         const username = this.config['backup.webdav.username']?.trim();
         const password = this.config['backup.webdav.password'];
         if (!url || !username || !password) return null;
         return { url, username, password };
+    }
+
+    private async prepareWebDav(
+        configured: WebDavCredentials,
+        createDirectory: boolean,
+    ): Promise<WebDavCredentials> {
+        const url = await tauriInvoke<string | null>('webdav_prepare', {
+            ...configured,
+            createDirectory,
+        });
+        if (url) return { ...configured, url };
+        throw new Error(
+            createDirectory ? 'WebDAV 未能准备备份目录' : 'webdav_backup_file_not_exist',
+        );
     }
 
     private hasWebDavCredentials(): boolean {
@@ -957,8 +974,8 @@ class BackupStore {
 
         try {
             await this.refreshConfig();
-            const creds = this.getWebDavCredentials();
-            if (!creds) {
+            const configured = this.getWebDavCredentials();
+            if (!configured) {
                 this.updateSyncStatus({
                     phase: 'error',
                     lastSyncAt: this.syncStatus.lastSyncAt,
@@ -978,6 +995,7 @@ class BackupStore {
                 return { success: true, direction: 'noop', sheetsCount: 0, songsCount: 0 };
             }
 
+            const creds = await this.prepareWebDav(configured, true);
             const serverKey = this.computeServerKey(creds.url, creds.username);
             const prevMeta = readSyncMeta();
             const sameServer = prevMeta?.serverKey === serverKey ? prevMeta : null;

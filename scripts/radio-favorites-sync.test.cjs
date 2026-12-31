@@ -151,6 +151,7 @@ function createHarness(
         './tauriFs': { readTextFile: async () => null, writeTextFile: async () => true },
         '../../ipc': {
             tauriInvoke: async (command, args) => {
+                if (command === 'webdav_prepare') return args.url;
                 if (command === 'webdav_get') {
                     const content = serverFiles[args.path];
                     return content == null ? null : { content, etag: etagOf(content) };

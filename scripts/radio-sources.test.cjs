@@ -1266,6 +1266,7 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
         },
         '../../ipc': {
             async tauriInvoke(command, args) {
+                if (command === 'webdav_prepare') return args.url;
                 if (command === 'webdav_get') {
                     return { content: remotePayload, etag: etagOf(remotePayload) };
                 }
@@ -1341,7 +1342,8 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
         ...stubs,
         './jsonFile': empty.stubs['./jsonFile'],
         '../../ipc': {
-            async tauriInvoke(command) {
+            async tauriInvoke(command, args) {
+                if (command === 'webdav_prepare') return args.url;
                 assert.equal(command, 'webdav_get');
                 return { content: emptyRemote, etag: etagOf(emptyRemote) };
             },

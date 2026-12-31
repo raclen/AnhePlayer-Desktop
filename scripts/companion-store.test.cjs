@@ -82,6 +82,7 @@ function createStoreHarness(
         online = [],
         onlineStorage = {},
         syncOnline = false,
+        prepareDirectory = ({ url }) => url,
         getResponse,
         beforePut,
     } = {},
@@ -165,6 +166,7 @@ function createStoreHarness(
         './tauriFs': { readTextFile: async () => null, writeTextFile: async () => true },
         '../../ipc': {
             tauriInvoke: async (command, args) => {
+                if (command === 'webdav_prepare') return prepareDirectory(args);
                 if (command === 'webdav_get') {
                     if (getResponse) return getResponse(args);
                     const content = serverFiles[args.path];
@@ -200,6 +202,66 @@ function createStoreHarness(
         getOnline: () => localOnline,
     };
 }
+
+test('同步准备目录后使用同一个远端地址读取和条件写入', async (t) => {
+    const calls = [];
+    const url = 'https://example.invalid/resolved';
+    const harness = createStoreHarness(t, {
+        radio: [{ id: 'qtfm:1', name: '一台', country: 'CN' }],
+        prepareDirectory(args) {
+            calls.push(['prepare', args.url, args.createDirectory]);
+            return url;
+        },
+        getResponse(args) {
+            calls.push(['get', args.url]);
+            return null;
+        },
+        beforePut(args) {
+            calls.push(['put', args.url, args.expectedEtag]);
+        },
+    });
+    assert.equal((await harness.backupStore.syncWebDAV()).success, true);
+    assert.deepEqual(calls, [
+        ['prepare', 'https://example.invalid/dav', true],
+        ['get', url],
+        ['put', url, null],
+    ]);
+});
+
+test('远端目录不存在时，恢复不会创建目录或写入备份', async (t) => {
+    const harness = createStoreHarness(t, {
+        prepareDirectory(args) {
+            assert.equal(args.createDirectory, false);
+            return null;
+        },
+        getResponse() {
+            assert.fail('未找到目录时不应读取文件');
+        },
+        beforePut() {
+            assert.fail('恢复不应写入 WebDAV');
+        },
+    });
+    assert.deepEqual(await harness.backupStore.restoreFromWebDAV('append'), {
+        success: false,
+        error: 'webdav_backup_file_not_exist',
+    });
+    assert.deepEqual(harness.serverFiles, {});
+});
+
+test('目录准备完成后文件仍返回 409 时，不写入备份或推进同步基线', async (t) => {
+    const harness = createStoreHarness(t, {
+        radio: [{ id: 'qtfm:1', name: '一台', country: 'CN' }],
+        getResponse() {
+            throw new Error('WebDAV GET 失败：HTTP 409');
+        },
+    });
+    assert.deepEqual(await harness.backupStore.syncWebDAV(), {
+        success: false,
+        error: 'WebDAV GET 失败：HTTP 409',
+    });
+    assert.deepEqual(harness.serverFiles, {});
+    assert.equal(harness.storage.size, 0);
+});
 
 test('只同步所选分区，写入独立文件并保留移动端的在线歌单分区', async (t) => {
     const online = {

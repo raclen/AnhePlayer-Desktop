@@ -146,7 +146,7 @@ export default function PluginInstallModal({ close }: PluginInstallModalProps) {
                 (f) => validMimeTypes.includes(f.type) || f.name.toLowerCase().endsWith('.js'),
             );
             if (!pluginFile) {
-                showToast(t('plugin.error_hint_plugin_should_end_with_js_or_json'), {
+                showToast(t('plugin.error_hint_plugin_file'), {
                     type: 'warn',
                 });
                 return;
@@ -159,16 +159,23 @@ export default function PluginInstallModal({ close }: PluginInstallModalProps) {
     // ── 网络安装 ──
     const handleUrlInstall = useCallback(async () => {
         const trimmed = url.trim();
+        let normalizedUrl: string;
         try {
-            const { pathname } = new URL(trimmed);
-            if (!pathname.endsWith('.js')) {
-                showToast(t('plugin.error_hint_plugin_should_end_with_js_or_json'), {
+            const parsed = new URL(trimmed);
+            if (
+                (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+                !parsed.hostname ||
+                parsed.username ||
+                parsed.password
+            ) {
+                showToast(t('plugin.error_hint_invalid_plugin_url'), {
                     type: 'warn',
                 });
                 return;
             }
+            normalizedUrl = parsed.href;
         } catch {
-            showToast(t('plugin.error_hint_plugin_should_end_with_js_or_json'), {
+            showToast(t('plugin.error_hint_invalid_plugin_url'), {
                 type: 'warn',
             });
             return;
@@ -176,7 +183,7 @@ export default function PluginInstallModal({ close }: PluginInstallModalProps) {
 
         setInstalling(true);
         try {
-            const result = await pluginManager.installPlugin(trimmed);
+            const result = await pluginManager.installPlugin(normalizedUrl);
             if (result.success) {
                 showToast(t('plugin.install_successfully'));
                 close();
